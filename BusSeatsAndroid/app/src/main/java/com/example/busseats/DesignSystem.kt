@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
@@ -79,6 +80,20 @@ data class AppColors(
             error = Color(0xFFF28B82),
             cardShadow = Color(0x14000000),
         )
+
+        /// Тёмная палитра для AMOLED-экранов: чистый чёрный фон (#000000) и приподнятые карточки.
+        val Amoled = AppColors(
+            background = Color(0xFF000000),
+            surface = Color(0xFF0E0E10),
+            surfaceContainer = Color(0xFF1C1C1F),
+            primary = Color(0xFF8AB4F8),
+            onPrimary = Color(0xFF0B2B57),
+            onBackground = Color(0xFFE8EAED),
+            onSurfaceVariant = Color(0xFF9AA0A6),
+            success = Color(0xFF81C995),
+            error = Color(0xFFF28B82),
+            cardShadow = Color(0x14000000),
+        )
     }
 }
 
@@ -86,13 +101,20 @@ data class AppColors(
 val LocalAppColors = staticCompositionLocalOf { AppColors.Light }
 
 /// Тема BusSeats: передаёт палитру и базовую схему Material 3.
+/// [amoled] включает чёрную AMOLED-палитру (всегда тёмная, фон #000000).
 @Composable
 fun BusSeatsTheme(
-    darkTheme: Boolean = androidx.compose.foundation.isSystemInDarkTheme(),
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    amoled: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val colors = if (darkTheme) AppColors.Dark else AppColors.Light
-    val materialColors = if (darkTheme) {
+    val isDark = amoled || darkTheme
+    val colors = when {
+        amoled -> AppColors.Amoled
+        darkTheme -> AppColors.Dark
+        else -> AppColors.Light
+    }
+    val materialColors = if (isDark) {
         darkColorScheme(
             primary = colors.primary,
             onPrimary = colors.onPrimary,
@@ -224,12 +246,13 @@ fun PrimaryButton(
     }
 }
 
-/// Тональная кнопка («Повторить»): мягкая подложка основного цвета.
+/// Тональная кнопка («Повторить», управление сеткой): мягкая подложка основного цвета.
 @Composable
 fun TonalButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val colors = LocalAppColors.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -241,6 +264,7 @@ fun TonalButton(
             .pressable(
                 interactionSource = interactionSource,
                 onClick = onClick,
+                enabled = enabled,
                 onClickLabel = text,
             )
             .clip(shape)

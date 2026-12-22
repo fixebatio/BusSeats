@@ -9,9 +9,11 @@ struct Bus: Codable, Identifiable, Hashable {
     /// Пустая строка или пробел " " обозначает визуальный разделитель.
     let seats: [[String]]
 
-    /// Заголовок для экрана схемы: «марка, номер».
+    /// Заголовок для экрана схемы: «марка, номер» (или только заполненная часть).
     var title: String {
-        "\(marka), \(number)"
+        [marka.trimmingCharacters(in: .whitespacesAndNewlines), number.trimmingCharacters(in: .whitespacesAndNewlines)]
+            .filter { !$0.isEmpty }
+            .joined(separator: ", ")
     }
 
     /// Количество реальных мест без учёта пустышек-разделителей.

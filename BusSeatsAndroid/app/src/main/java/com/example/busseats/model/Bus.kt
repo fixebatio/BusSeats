@@ -12,9 +12,9 @@ data class Bus(
     val number: String,
     val seats: List<List<String>>,
 ) {
-    /// Заголовок для экрана схемы: «марка, номер».
+    /// Заголовок для экрана схемы: «марка, номер» (или только заполненная часть).
     val title: String
-        get() = "$marka, $number"
+        get() = listOf(marka.trim(), number.trim()).filter { it.isNotEmpty() }.joinToString(", ")
 
     /// Количество реальных мест без учёта пустышек-разделителей.
     val seatCount: Int

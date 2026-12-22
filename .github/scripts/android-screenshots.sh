@@ -104,3 +104,7 @@ capture seatMap      04-seat-map-light.png       false
 capture fullSeatMap  05-seat-map-full-light.png  false
 capture emptySeatMap 06-seat-map-empty-light.png false
 capture seatMap      07-seat-map-dark.png        true
+capture settings     08-settings-light.png       false
+capture settings     09-settings-dark.png        true
+capture addBus       10-add-bus-light.png        false
+capture seatEditor   11-seat-editor-light.png    false

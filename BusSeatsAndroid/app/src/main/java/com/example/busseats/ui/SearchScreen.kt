@@ -88,6 +88,7 @@ fun SearchScreen(
     store: BusStore,
     state: SearchState,
     onOpenBus: (Bus) -> Unit,
+    onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAppColors.current
@@ -157,11 +158,31 @@ fun SearchScreen(
             .padding(top = 8.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(AppMetrics.sectionSpacing),
     ) {
-        Text(
-            text = "Найти автобус",
-            style = AppTypography.headlineMedium,
-            color = colors.onBackground,
-        )
+        // Заголовок экрана и иконка настроек в правом верхнем углу.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Найти автобус",
+                style = AppTypography.headlineMedium,
+                color = colors.onBackground,
+                modifier = Modifier.weight(1f),
+            )
+
+            IconButton(
+                onClick = onOpenSettings,
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_settings),
+                    contentDescription = "Настройки",
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
 
         Column(verticalArrangement = Arrangement.spacedBy(AppMetrics.itemSpacing)) {
             ModePicker(
@@ -622,19 +643,21 @@ fun BusResultCard(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                text = bus.marka,
+                text = bus.marka.ifBlank { bus.number },
                 style = AppTypography.titleMedium,
                 color = colors.onBackground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = bus.number,
-                style = AppTypography.bodyMedium,
-                color = colors.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (bus.marka.isNotBlank() && bus.number.isNotBlank()) {
+                Text(
+                    text = bus.number,
+                    style = AppTypography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
 
         Icon(

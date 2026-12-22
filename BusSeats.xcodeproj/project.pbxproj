@@ -14,6 +14,10 @@
 		B50000000000000000000034 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B50000000000000000000024 /* SearchView.swift */; };
 		B50000000000000000000035 /* SeatMapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B50000000000000000000025 /* SeatMapView.swift */; };
 		B50000000000000000000036 /* buses.json in Resources */ = {isa = PBXBuildFile; fileRef = B50000000000000000000026 /* buses.json */; };
+		B50000000000000000000037 /* AppTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B50000000000000000000027 /* AppTheme.swift */; };
+		B50000000000000000000038 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B50000000000000000000028 /* SettingsView.swift */; };
+		B50000000000000000000039 /* AddBusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B50000000000000000000029 /* AddBusView.swift */; };
+		B5000000000000000000003A /* SeatEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5000000000000000000002A /* SeatEditorView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -25,6 +29,10 @@
 		B50000000000000000000024 /* SearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchView.swift; sourceTree = "<group>"; };
 		B50000000000000000000025 /* SeatMapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeatMapView.swift; sourceTree = "<group>"; };
 		B50000000000000000000026 /* buses.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = buses.json; sourceTree = "<group>"; };
+		B50000000000000000000027 /* AppTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppTheme.swift; sourceTree = "<group>"; };
+		B50000000000000000000028 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		B50000000000000000000029 /* AddBusView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddBusView.swift; sourceTree = "<group>"; };
+		B5000000000000000000002A /* SeatEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeatEditorView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -71,6 +79,7 @@
 			isa = PBXGroup;
 			children = (
 				B50000000000000000000022 /* Bus.swift */,
+				B50000000000000000000027 /* AppTheme.swift */,
 			);
 			path = Models;
 			sourceTree = "<group>";
@@ -88,6 +97,9 @@
 			children = (
 				B50000000000000000000024 /* SearchView.swift */,
 				B50000000000000000000025 /* SeatMapView.swift */,
+				B50000000000000000000028 /* SettingsView.swift */,
+				B50000000000000000000029 /* AddBusView.swift */,
+				B5000000000000000000002A /* SeatEditorView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -175,6 +187,10 @@
 				B50000000000000000000033 /* BusStore.swift in Sources */,
 				B50000000000000000000034 /* SearchView.swift in Sources */,
 				B50000000000000000000035 /* SeatMapView.swift in Sources */,
+				B50000000000000000000037 /* AppTheme.swift in Sources */,
+				B50000000000000000000038 /* SettingsView.swift in Sources */,
+				B50000000000000000000039 /* AddBusView.swift in Sources */,
+				B5000000000000000000003A /* SeatEditorView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

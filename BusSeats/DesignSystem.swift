@@ -42,13 +42,34 @@ extension Color {
     }
 }
 
-/// Палитра Material 3 для светлой и тёмной темы.
+/// Палитра Material 3 для светлой, тёмной и AMOLED-темы.
 struct AppColors {
     let scheme: ColorScheme
+    /// Чёрная AMOLED-палитра: фон #000000 и приподнятые тёмные карточки.
+    let isAmoled: Bool
 
-    var background: Color { Color(light: "F8F9FA", dark: "121212", scheme: scheme) }
-    var surface: Color { Color(light: "FFFFFF", dark: "1E1E1E", scheme: scheme) }
-    var surfaceContainer: Color { Color(light: "EEF0F3", dark: "2A2A2A", scheme: scheme) }
+    init(scheme: ColorScheme, isAmoled: Bool = false) {
+        self.scheme = scheme
+        self.isAmoled = isAmoled
+    }
+
+    /// Палитра по выбранной теме и системной схеме оформления.
+    init(theme: AppTheme, systemScheme: ColorScheme) {
+        switch theme {
+        case .system:
+            self.init(scheme: systemScheme)
+        case .light:
+            self.init(scheme: .light)
+        case .dark:
+            self.init(scheme: .dark)
+        case .amoled:
+            self.init(scheme: .dark, isAmoled: true)
+        }
+    }
+
+    var background: Color { isAmoled ? Color(hex: "000000") : Color(light: "F8F9FA", dark: "121212", scheme: scheme) }
+    var surface: Color { isAmoled ? Color(hex: "0E0E10") : Color(light: "FFFFFF", dark: "1E1E1E", scheme: scheme) }
+    var surfaceContainer: Color { isAmoled ? Color(hex: "1C1C1F") : Color(light: "EEF0F3", dark: "2A2A2A", scheme: scheme) }
     var primary: Color { Color(light: "1A73E8", dark: "8AB4F8", scheme: scheme) }
     var onPrimary: Color { Color(light: "FFFFFF", dark: "0B2B57", scheme: scheme) }
     var onBackground: Color { Color(light: "1F1F1F", dark: "E8EAED", scheme: scheme) }

@@ -5,6 +5,7 @@ import SwiftUI
 
 struct SearchView: View {
     @ObservedObject var store: BusStore
+    @ObservedObject var prefs: AppPreferences
 
     @Environment(\.appColors) private var colors
 
@@ -14,10 +15,12 @@ struct SearchView: View {
     @State private var didSearch = false
     @State private var validationMessage: String?
     @State private var path: [Bus] = []
+    @State private var showSettings = false
     @FocusState private var isSearchFieldFocused: Bool
 
-    init(store: BusStore) {
+    init(store: BusStore, prefs: AppPreferences) {
         _store = ObservedObject(wrappedValue: store)
+        _prefs = ObservedObject(wrappedValue: prefs)
 
         #if DEBUG
         if let scenario = ScreenshotScenario.current {
@@ -28,6 +31,7 @@ struct SearchView: View {
             _didSearch = State(initialValue: initialState.didSearch)
             _validationMessage = State(initialValue: initialState.validationMessage)
             _path = State(initialValue: initialState.path)
+            _showSettings = State(initialValue: initialState.showsSettings)
         }
         #endif
     }
@@ -50,6 +54,22 @@ struct SearchView: View {
             .navigationBarTitleDisplayMode(.large)
             .toolbarBackground(colors.background, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        isSearchFieldFocused = false
+                        showSettings = true
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(colors.onSurfaceVariant)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Настройки")
+                }
+            }
             .navigationDestination(for: Bus.self) { bus in
                 SeatMapView(bus: bus)
             }
@@ -59,6 +79,9 @@ struct SearchView: View {
         }
         .tint(colors.primary)
         .background(colors.background.ignoresSafeArea())
+        .sheet(isPresented: $showSettings) {
+            SettingsView(store: store, prefs: prefs)
+        }
     }
 
     // MARK: Форма поиска
@@ -340,7 +363,7 @@ struct SearchView: View {
                         BusResultCard(bus: bus)
                     }
                     .buttonStyle(PressableButtonStyle())
-                    .accessibilityLabel("\(bus.marka), \(bus.number)")
+                    .accessibilityLabel(bus.title)
                     .accessibilityHint("Открыть схему мест")
                 }
             }
@@ -469,15 +492,18 @@ struct BusResultCard: View {
             .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(bus.marka)
+                Text(bus.marka.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? bus.number : bus.marka)
                     .font(AppTypography.titleMedium)
                     .foregroundStyle(colors.onBackground)
                     .lineLimit(1)
 
-                Text(bus.number)
-                    .font(AppTypography.bodyMedium)
-                    .foregroundStyle(colors.onSurfaceVariant)
-                    .lineLimit(1)
+                if !bus.marka.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && !bus.number.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(bus.number)
+                        .font(AppTypography.bodyMedium)
+                        .foregroundStyle(colors.onSurfaceVariant)
+                        .lineLimit(1)
+                }
             }
 
             Spacer(minLength: 8)
@@ -510,6 +536,9 @@ enum ScreenshotScenario: String {
     case seatMap
     case fullSeatMap
     case emptySeatMap
+    case settings
+    case addBus
+    case seatEditor
 
     struct State {
         var mode: SearchMode = .number
@@ -518,6 +547,7 @@ enum ScreenshotScenario: String {
         var didSearch = false
         var validationMessage: String?
         var path: [Bus] = []
+        var showsSettings = false
     }
 
     /// Сценарий из переменной окружения BUSSEATS_SCREENSHOT_CASE.
@@ -549,9 +579,36 @@ enum ScreenshotScenario: String {
             state.path = Self.bus(withNumber: "Е789КХ", in: store).map { [$0] } ?? []
         case .emptySeatMap:
             state.path = Self.bus(withNumber: "В456ЕК", in: store).map { [$0] } ?? []
+        case .settings:
+            state.showsSettings = true
+        case .addBus, .seatEditor:
+            state.showsSettings = true
         }
 
         return state
+    }
+
+    /// Вложенный маршрут внутри настроек для сценариев скриншотов.
+    func settingsPath(store: BusStore) -> [SettingsRoute] {
+        switch self {
+        case .addBus:
+            return [.addBus]
+        case .seatEditor:
+            guard let bus = store.buses.first else { return [.addBus] }
+            return [
+                .editor(
+                    SeatEditorRoute(
+                        existingId: bus.id,
+                        marka: bus.marka,
+                        number: bus.number,
+                        initialSeats: bus.seats,
+                        isNew: false
+                    )
+                )
+            ]
+        default:
+            return []
+        }
     }
 
     private static func bus(withNumber number: String, in store: BusStore) -> Bus? {

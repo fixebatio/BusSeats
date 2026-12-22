@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct BusSeatsApp: App {
     @StateObject private var store = BusStore()
+    @StateObject private var prefs = AppPreferences()
 
     var body: some Scene {
         WindowGroup {
@@ -11,14 +12,13 @@ struct BusSeatsApp: App {
         }
     }
 
-    /// Корневой экран; в Debug-сборке поддерживает тёмную тему для скриншотов.
+    /// Корневой экран; в Debug-сборке поддерживает принудительную тёмную тему для скриншотов.
     @ViewBuilder
     private var rootView: some View {
         #if DEBUG
-        AppRootView(store: store)
-            .preferredColorScheme(screenshotColorScheme)
+        AppRootView(store: store, prefs: prefs, forcedScheme: screenshotColorScheme)
         #else
-        AppRootView(store: store)
+        AppRootView(store: store, prefs: prefs)
         #endif
     }
 
@@ -30,14 +30,42 @@ struct BusSeatsApp: App {
     #endif
 }
 
-/// Корневое представление: передаёт хранилище и актуальную палитру.
+/// Корневое представление: передаёт хранилище, настройки и актуальную палитру.
 struct AppRootView: View {
     let store: BusStore
+    @ObservedObject var prefs: AppPreferences
+    /// Принудительная схема для скриншотов в DEBUG-сборке; nil — обычная работа.
+    var forcedScheme: ColorScheme?
 
     @Environment(\.colorScheme) private var colorScheme
 
+    init(store: BusStore, prefs: AppPreferences, forcedScheme: ColorScheme? = nil) {
+        self.store = store
+        _prefs = ObservedObject(wrappedValue: prefs)
+        self.forcedScheme = forcedScheme
+    }
+
+    /// Итоговая схема: принудительная для скриншотов или выбранная в настройках.
+    private var effectiveScheme: ColorScheme {
+        if let forcedScheme { return forcedScheme }
+        switch prefs.theme {
+        case .system: return colorScheme
+        case .light: return .light
+        case .dark, .amoled: return .dark
+        }
+    }
+
+    private var colors: AppColors {
+        AppColors(
+            scheme: effectiveScheme,
+            isAmoled: forcedScheme == nil && prefs.theme == .amoled
+        )
+    }
+
     var body: some View {
-        SearchView(store: store)
-            .environment(\.appColors, AppColors(scheme: colorScheme))
+        SearchView(store: store, prefs: prefs)
+            .environment(\.appColors, colors)
+            .tint(colors.primary)
+            .preferredColorScheme(forcedScheme ?? prefs.theme.preferredColorScheme)
     }
 }

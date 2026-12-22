@@ -6,40 +6,60 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.example.busseats.model.Bus
 import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.util.Locale
+import java.util.UUID
 
-/// Хранилище справочника автобусов: загрузка из assets и офлайн-поиск.
+/// Хранилище справочника автобусов: встроенные автобусы из assets, пользовательские
+/// автобусы и изменённые схемы мест. Всё хранится на телефоне и работает офлайн.
 class BusStore(private val context: Context) {
 
+    /// Итоговый справочник: встроенные автобусы (с учётом изменённых схем) и пользовательские.
     var buses by mutableStateOf<List<Bus>>(emptyList())
         private set
 
     var loadError by mutableStateOf<String?>(null)
         private set
 
+    /// Встроенные автобусы из buses.json (без пользовательских изменений).
+    private var builtInBuses: List<Bus> = emptyList()
+
+    /// Автобусы, созданные пользователем в разделе «Добавить автобус».
+    private var customBuses: List<Bus> = emptyList()
+
+    /// Изменённые схемы мест встроенных автобусов: id автобуса → места.
+    private var seatOverrides: Map<String, List<List<String>>> = emptyMap()
+
+    private val userFile: File
+        get() = File(context.filesDir, USER_FILE_NAME)
+
     init {
+        loadUserData()
         load()
     }
 
-    /// Загружает и разбирает buses.json из ресурсов приложения.
+    /// Загружает и разбирает встроенный buses.json из ресурсов приложения.
     fun load() {
         loadError = null
 
         val json = try {
             context.assets.open(FILE_NAME).bufferedReader(Charsets.UTF_8).use { it.readText() }
         } catch (e: IOException) {
-            buses = emptyList()
+            builtInBuses = emptyList()
             loadError = "Файл buses.json не найден в ресурсах приложения."
+            rebuild()
             return
         }
 
         try {
-            buses = parseBuses(json)
+            builtInBuses = parseBuses(json)
         } catch (e: Exception) {
-            buses = emptyList()
+            builtInBuses = emptyList()
             loadError = "Не удалось прочитать справочник автобусов."
         }
+        rebuild()
     }
 
     /// Поиск по государственному номеру без учёта регистра.
@@ -48,46 +68,207 @@ class BusStore(private val context: Context) {
     /// Поиск по марке автобуса без учёта регистра.
     fun searchByMarka(query: String): List<Bus> = search(query) { it.marka }
 
+    /// true, если автобус встроенный (из buses.json), а не создан пользователем.
+    fun isBuiltIn(id: String): Boolean = builtInBuses.any { it.id == id }
+
+    /**
+     * Ищет автобусы, которые уже есть в справочнике, по введённым марке и/или номеру.
+     * Сравнение точное, без учёта регистра и пробелов по краям. Пустые поля не учитываются:
+     * если введена только марка — ищем по марке, только номер — по номеру, оба — по обоим сразу.
+     */
+    fun findExistingBuses(marka: String, number: String): List<Bus> {
+        val cleanMarka = normalize(marka)
+        val cleanNumber = normalize(number)
+        if (cleanMarka.isEmpty() && cleanNumber.isEmpty()) return emptyList()
+
+        return buses.filter { bus ->
+            (cleanMarka.isEmpty() || normalize(bus.marka) == cleanMarka) &&
+                (cleanNumber.isEmpty() || normalize(bus.number) == cleanNumber)
+        }
+    }
+
+    /**
+     * Сохраняет автобус и его схему мест на телефоне.
+     * [existingId] == null — создаётся новый пользовательский автобус с уникальным id.
+     * [existingId] задан — обновляется схема встроенного автобуса (переопределение)
+     * или пользовательского автобуса.
+     */
+    fun saveBus(
+        existingId: String?,
+        marka: String,
+        number: String,
+        seats: List<List<String>>,
+    ): Bus {
+        val cleanMarka = normalize(marka)
+        val cleanNumber = normalize(number)
+        val cleanSeats = sanitizeSeats(seats)
+        var saved: Bus? = null
+
+        if (existingId != null && builtInBuses.any { it.id == existingId }) {
+            // Схема встроенного автобуса хранится поверх исходной и не меняет assets.
+            seatOverrides = seatOverrides + (existingId to cleanSeats)
+            saved = builtInBuses.first { it.id == existingId }.copy(seats = cleanSeats)
+        } else if (existingId != null && customBuses.any { it.id == existingId }) {
+            val updated = customBuses.first { it.id == existingId }.copy(seats = cleanSeats)
+            customBuses = customBuses.map { if (it.id == existingId) updated else it }
+            saved = updated
+        }
+
+        if (saved == null) {
+            saved = Bus(
+                id = generateCustomId(),
+                marka = cleanMarka,
+                number = cleanNumber,
+                seats = cleanSeats,
+            )
+            customBuses = customBuses + saved
+        }
+
+        persistUserData()
+        rebuild()
+        return saved
+    }
+
+    /// Удаляет пользовательский автобус. Встроенные автобусы удалить нельзя.
+    fun deleteCustomBus(id: String) {
+        if (customBuses.none { it.id == id }) return
+        customBuses = customBuses.filterNot { it.id == id }
+        persistUserData()
+        rebuild()
+    }
+
     private inline fun search(query: String, field: (Bus) -> String): List<Bus> {
         val normalized = normalize(query)
         if (normalized.isEmpty()) return emptyList()
         return buses.filter { normalize(field(it)).contains(normalized) }
     }
 
-    /// Разбирает JSON-массив автобусов: id, marka, number и двумерный массив seats.
-    private fun parseBuses(json: String): List<Bus> {
-        val array = JSONArray(json)
-        val result = ArrayList<Bus>(array.length())
+    /// Собирает итоговый список: встроенные автобусы с изменёнными схемами, затем пользовательские.
+    private fun rebuild() {
+        val merged = builtInBuses.map { bus ->
+            seatOverrides[bus.id]?.let { seats -> bus.copy(seats = seats) } ?: bus
+        }
+        buses = merged + customBuses
+    }
 
+    /// Подбирает свободный идентификатор для нового пользовательского автобуса.
+    private fun generateCustomId(): String {
+        val existingIds = (builtInBuses + customBuses).mapTo(HashSet()) { it.id }
+        var id: String
+        do {
+            id = "custom-" + UUID.randomUUID().toString()
+        } while (id in existingIds)
+        return id
+    }
+
+    /// Читает пользовательские автобусы и изменённые схемы из файла в filesDir.
+    private fun loadUserData() {
+        val file = userFile
+        if (!file.exists()) return
+
+        try {
+            val root = JSONObject(file.readText(Charsets.UTF_8))
+
+            val customArray = root.optJSONArray(KEY_CUSTOM)
+            customBuses = if (customArray != null) parseBuses(customArray) else emptyList()
+
+            val overridesObject = root.optJSONObject(KEY_OVERRIDES)
+            val overrides = HashMap<String, List<List<String>>>()
+            if (overridesObject != null) {
+                val keys = overridesObject.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val seatsArray = overridesObject.optJSONArray(key) ?: continue
+                    overrides[key] = parseSeats(seatsArray)
+                }
+            }
+            seatOverrides = overrides
+        } catch (e: Exception) {
+            // Повреждённый файл не должен блокировать справочник: начинаем с чистых данных.
+            customBuses = emptyList()
+            seatOverrides = emptyMap()
+        }
+    }
+
+    /// Сохраняет пользовательские данные в файл на телефоне.
+    private fun persistUserData() {
+        try {
+            val root = JSONObject()
+
+            val customArray = JSONArray()
+            customBuses.forEach { bus -> customArray.put(busToJson(bus)) }
+            root.put(KEY_CUSTOM, customArray)
+
+            val overridesObject = JSONObject()
+            seatOverrides.forEach { (id, seats) ->
+                overridesObject.put(id, seatsToJson(seats))
+            }
+            root.put(KEY_OVERRIDES, overridesObject)
+
+            userFile.writeText(root.toString(), Charsets.UTF_8)
+        } catch (e: Exception) {
+            // Если запись не удалась, изменения остаются в памяти до перезапуска.
+        }
+    }
+
+    /// Разбирает JSON-массив автобусов: id, marka, number и двумерный массив seats.
+    private fun parseBuses(json: String): List<Bus> = parseBuses(JSONArray(json))
+
+    private fun parseBuses(array: JSONArray): List<Bus> {
+        val result = ArrayList<Bus>(array.length())
         for (index in 0 until array.length()) {
             val item = array.getJSONObject(index)
-            val seatsArray = item.getJSONArray("seats")
-            val seats = ArrayList<List<String>>(seatsArray.length())
-
-            for (rowIndex in 0 until seatsArray.length()) {
-                val rowArray = seatsArray.getJSONArray(rowIndex)
-                val row = ArrayList<String>(rowArray.length())
-                for (cellIndex in 0 until rowArray.length()) {
-                    row.add(rowArray.getString(cellIndex))
-                }
-                seats.add(row)
-            }
-
             result.add(
                 Bus(
                     id = item.getString("id"),
                     marka = item.getString("marka"),
                     number = item.getString("number"),
-                    seats = seats,
+                    seats = parseSeats(item.getJSONArray("seats")),
                 )
             )
         }
-
         return result
     }
 
+    private fun parseSeats(seatsArray: JSONArray): List<List<String>> {
+        val seats = ArrayList<List<String>>(seatsArray.length())
+        for (rowIndex in 0 until seatsArray.length()) {
+            val rowArray = seatsArray.getJSONArray(rowIndex)
+            val row = ArrayList<String>(rowArray.length())
+            for (cellIndex in 0 until rowArray.length()) {
+                row.add(rowArray.getString(cellIndex))
+            }
+            seats.add(row)
+        }
+        return seats
+    }
+
+    private fun busToJson(bus: Bus): JSONObject = JSONObject()
+        .put("id", bus.id)
+        .put("marka", bus.marka)
+        .put("number", bus.number)
+        .put("seats", seatsToJson(bus.seats))
+
+    private fun seatsToJson(seats: List<List<String>>): JSONArray {
+        val rows = JSONArray()
+        seats.forEach { row ->
+            val rowArray = JSONArray()
+            row.forEach { cell -> rowArray.put(cell) }
+            rows.put(rowArray)
+        }
+        return rows
+    }
+
+    /// Приводит схему к единому виду: пустая клетка хранится как пробел " ".
+    private fun sanitizeSeats(seats: List<List<String>>): List<List<String>> =
+        seats.map { row -> row.map { cell -> cell.trim().ifEmpty { EMPTY_SEAT } } }
+
     private companion object {
         const val FILE_NAME = "buses.json"
+        const val USER_FILE_NAME = "busseats_user.json"
+        const val KEY_CUSTOM = "custom"
+        const val KEY_OVERRIDES = "overrides"
+        const val EMPTY_SEAT = " "
 
         /// Приводит строку к верхнему регистру и убирает пробелы по краям.
         fun normalize(value: String): String = value.trim().uppercase(Locale.ROOT)

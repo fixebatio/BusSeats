@@ -6,6 +6,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import com.example.busseats.data.BusStore
 
 /// Единственная Activity приложения: показывает Compose-интерфейс BusSeats.
@@ -15,6 +18,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         val store = BusStore(applicationContext)
+        val prefs = AppPreferences(applicationContext)
 
         // Сценарии для скриншотов доступны только в debug-сборке:
         // adb shell am start -n com.example.busseats/.MainActivity --es screenshot_case seatMap --ez screenshot_dark true
@@ -31,8 +35,21 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            BusSeatsTheme(darkTheme = forcedDarkTheme ?: isSystemInDarkTheme()) {
-                BusSeatsApp(store = store, scenario = scenario)
+            // Тема берётся из настроек («Системная», «Светлая», «Тёмная», «AMOLED»).
+            val selectedTheme = prefs.theme
+            val darkTheme = forcedDarkTheme ?: selectedTheme.isDark(isSystemInDarkTheme())
+            val amoled = forcedDarkTheme == null && selectedTheme == AppTheme.Amoled
+
+            // Иконки системных панелей: светлые на тёмной теме и тёмные на светлой.
+            val view = LocalView.current
+            SideEffect {
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !darkTheme
+                controller.isAppearanceLightNavigationBars = !darkTheme
+            }
+
+            BusSeatsTheme(darkTheme = darkTheme, amoled = amoled) {
+                BusSeatsApp(store = store, prefs = prefs, scenario = scenario)
             }
         }
     }

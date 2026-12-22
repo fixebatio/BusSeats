@@ -112,6 +112,10 @@ jobs:
           capture fullSeatMap   05-seat-map-full-light.png 0
           capture emptySeatMap  06-seat-map-empty-light.png 0
           capture seatMap       07-seat-map-dark.png       1
+          capture settings      08-settings-light.png      0
+          capture settings      09-settings-dark.png       1
+          capture addBus        10-add-bus-light.png       0
+          capture seatEditor    11-seat-editor-light.png   0
 
           xcrun simctl terminate "$DEVICE_UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
           ls -lh screenshots

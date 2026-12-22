@@ -7,8 +7,8 @@ import com.example.busseats.model.Bus
  * Сценарии запуска для автоматических скриншотов в эмуляторе Android.
  *
  * Доступны только в debug-сборке и только если Activity запущена с extras
- * `screenshot_case` (search, results, notFound, seatMap, fullSeatMap, emptySeatMap)
- * и, при необходимости, `screenshot_dark` (true/false).
+ * `screenshot_case` (search, results, notFound, seatMap, fullSeatMap, emptySeatMap,
+ * settings, addBus, seatEditor) и, при необходимости, `screenshot_dark` (true/false).
  * В обычном запуске приложения не используются.
  */
 enum class ScreenshotScenario(val id: String) {
@@ -17,11 +17,14 @@ enum class ScreenshotScenario(val id: String) {
     NotFound("notFound"),
     SeatMap("seatMap"),
     FullSeatMap("fullSeatMap"),
-    EmptySeatMap("emptySeatMap");
+    EmptySeatMap("emptySeatMap"),
+    Settings("settings"),
+    AddBus("addBus"),
+    SeatEditor("seatEditor");
 
     /// Начальное состояние поиска для сценария.
     fun initialState(store: BusStore): SearchState = when (this) {
-        Search -> SearchState()
+        Search, Settings, AddBus, SeatEditor -> SearchState()
         Results -> {
             val matches = store.searchByNumber("А")
             SearchState(
@@ -36,14 +39,17 @@ enum class ScreenshotScenario(val id: String) {
 
     /// Автобус, схему которого нужно открыть сразу (для сценариев экрана схемы).
     fun initialBus(store: BusStore): Bus? {
-        val number = when (this) {
-            SeatMap -> "А123ВС"
-            FullSeatMap -> "Е789КХ"
-            EmptySeatMap -> "В456ЕК"
-            Search, Results, NotFound -> return null
+        return when (this) {
+            SeatMap -> busByNumber(store, "А123ВС")
+            FullSeatMap -> busByNumber(store, "Е789КХ")
+            EmptySeatMap -> busByNumber(store, "В456ЕК")
+            SeatEditor -> store.buses.firstOrNull { it.id == "1" }
+            Search, Results, NotFound, Settings, AddBus -> null
         }
-        return store.searchByNumber(number).firstOrNull()
     }
+
+    private fun busByNumber(store: BusStore, number: String): Bus? =
+        store.searchByNumber(number).firstOrNull()
 
     companion object {
         /// Находит сценарий по значению extra `screenshot_case`.
