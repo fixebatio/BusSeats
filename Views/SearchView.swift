@@ -1,0 +1,483 @@
+import Foundation
+import SwiftUI
+
+// MARK: - Экран поиска
+
+struct SearchView: View {
+    @ObservedObject var store: BusStore
+
+    @Environment(\.appColors) private var colors
+
+    @State private var mode: SearchMode = .number
+    @State private var query = ""
+    @State private var results: [Bus] = []
+    @State private var didSearch = false
+    @State private var validationMessage: String?
+    @State private var path: [Bus] = []
+    @FocusState private var isSearchFieldFocused: Bool
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: AppMetrics.sectionSpacing) {
+                    searchControls
+                    resultsArea
+                }
+                .padding(.horizontal, AppMetrics.screenPadding)
+                .padding(.top, 8)
+                .padding(.bottom, 32)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background(colors.background.ignoresSafeArea())
+            .navigationTitle("Найти автобус")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbarBackground(colors.background, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .navigationDestination(for: Bus.self) { bus in
+                SeatMapView(bus: bus)
+            }
+            .onChange(of: query) { _, _ in
+                resetSearchState()
+            }
+        }
+        .tint(colors.primary)
+        .background(colors.background.ignoresSafeArea())
+    }
+
+    // MARK: Форма поиска
+
+    private var searchControls: some View {
+        VStack(alignment: .leading, spacing: AppMetrics.itemSpacing) {
+            modePicker
+            searchFieldWithValidation
+            findButton
+        }
+    }
+
+    /// Сегментированный переключатель в стиле Material 3.
+    private var modePicker: some View {
+        HStack(spacing: 4) {
+            ForEach(SearchMode.allCases) { item in
+                Button {
+                    selectMode(item)
+                } label: {
+                    Text(item.title)
+                        .font(AppTypography.labelLarge)
+                        .foregroundStyle(mode == item ? colors.onPrimary : colors.onSurfaceVariant)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background {
+                            if mode == item {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(colors.primary)
+                            }
+                        }
+                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(mode == item ? [.isSelected] : [])
+            }
+        }
+        .padding(4)
+        .background(
+            RoundedRectangle(cornerRadius: AppMetrics.fieldCornerRadius, style: .continuous)
+                .fill(colors.surfaceContainer)
+        )
+        .animation(.easeInOut(duration: 0.2), value: mode)
+    }
+
+    private var searchFieldWithValidation: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            searchField
+
+            if let validationMessage {
+                Label(validationMessage, systemImage: "exclamationmark.circle.fill")
+                    .font(AppTypography.bodyMedium)
+                    .foregroundStyle(colors.error)
+                    .padding(.horizontal, 4)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .animation(.easeInOut(duration: 0.18), value: validationMessage)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(isSearchFieldFocused ? colors.primary : colors.onSurfaceVariant)
+                .accessibilityHidden(true)
+
+            TextField(
+                mode.placeholder,
+                text: $query,
+                prompt: Text(mode.placeholder).foregroundStyle(colors.onSurfaceVariant)
+            )
+            .font(AppTypography.bodyLarge)
+            .foregroundStyle(colors.onBackground)
+            .tint(colors.primary)
+            .textInputAutocapitalization(.characters)
+            .autocorrectionDisabled(true)
+            .submitLabel(.search)
+            .focused($isSearchFieldFocused)
+            .onSubmit { performSearch() }
+            .accessibilityLabel(mode.placeholder)
+
+            if !query.isEmpty {
+                Button {
+                    clearQuery()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(colors.onSurfaceVariant)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Очистить поле")
+                .transition(.opacity)
+            }
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, query.isEmpty ? 16 : 4)
+        .frame(minHeight: AppMetrics.fieldMinHeight)
+        .background(
+            RoundedRectangle(cornerRadius: AppMetrics.fieldCornerRadius, style: .continuous)
+                .fill(colors.surfaceContainer)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: AppMetrics.fieldCornerRadius, style: .continuous)
+                .strokeBorder(fieldBorderColor, lineWidth: isSearchFieldFocused ? 2 : 1.5)
+        )
+        .animation(.easeInOut(duration: 0.15), value: isSearchFieldFocused)
+        .animation(.easeInOut(duration: 0.15), value: validationMessage)
+    }
+
+    private var fieldBorderColor: Color {
+        if validationMessage != nil { return colors.error }
+        if isSearchFieldFocused { return colors.primary }
+        return .clear
+    }
+
+    private var findButton: some View {
+        Button {
+            performSearch()
+        } label: {
+            Text("Найти")
+                .font(AppTypography.labelLarge)
+                .foregroundStyle(colors.onPrimary)
+                .frame(maxWidth: .infinity, minHeight: AppMetrics.buttonHeight, maxHeight: AppMetrics.buttonHeight)
+                .background(
+                    RoundedRectangle(cornerRadius: AppMetrics.buttonCornerRadius, style: .continuous)
+                        .fill(colors.primary)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: AppMetrics.buttonCornerRadius, style: .continuous))
+        }
+        .buttonStyle(PressableButtonStyle())
+    }
+
+    // MARK: Область результатов
+
+    @ViewBuilder
+    private var resultsArea: some View {
+        if let loadError = store.loadError {
+            loadErrorState(message: loadError)
+        } else if !didSearch {
+            initialState
+        } else if results.isEmpty {
+            notFoundState
+        } else {
+            resultsList
+        }
+    }
+
+    private var initialState: some View {
+        VStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(colors.surfaceContainer)
+                    .frame(width: 96, height: 96)
+                Image(systemName: "bus")
+                    .font(.system(size: 38, weight: .regular))
+                    .foregroundStyle(colors.primary)
+            }
+            .accessibilityHidden(true)
+
+            Text("Схемы мест под рукой")
+                .font(AppTypography.titleMedium)
+                .foregroundStyle(colors.onBackground)
+
+            Text("Введите госномер или марку автобуса — справочник работает без интернета.")
+                .font(AppTypography.bodyMedium)
+                .foregroundStyle(colors.onSurfaceVariant)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text(mode.example)
+                .font(AppTypography.labelLarge)
+                .foregroundStyle(colors.primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(colors.primary.opacity(0.10))
+                )
+                .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity, minHeight: 280)
+        .padding(.horizontal, 16)
+    }
+
+    private var notFoundState: some View {
+        VStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(colors.surfaceContainer)
+                    .frame(width: 96, height: 96)
+                Image(systemName: "bus")
+                    .font(.system(size: 36, weight: .regular))
+                    .foregroundStyle(colors.onSurfaceVariant)
+            }
+            .accessibilityHidden(true)
+
+            Text("Автобус не найден")
+                .font(AppTypography.titleLarge)
+                .foregroundStyle(colors.onBackground)
+
+            Text("Проверьте номер или марку и попробуйте ещё раз.")
+                .font(AppTypography.bodyMedium)
+                .foregroundStyle(colors.onSurfaceVariant)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity, minHeight: 300)
+        .padding(.horizontal, 16)
+    }
+
+    private func loadErrorState(message: String) -> some View {
+        VStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(colors.surfaceContainer)
+                    .frame(width: 96, height: 96)
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 34, weight: .regular))
+                    .foregroundStyle(colors.error)
+            }
+            .accessibilityHidden(true)
+
+            Text("Не удалось загрузить справочник")
+                .font(AppTypography.titleLarge)
+                .foregroundStyle(colors.onBackground)
+                .multilineTextAlignment(.center)
+
+            Text(message)
+                .font(AppTypography.bodyMedium)
+                .foregroundStyle(colors.onSurfaceVariant)
+                .multilineTextAlignment(.center)
+
+            Button {
+                store.load()
+            } label: {
+                Text("Повторить")
+                    .font(AppTypography.labelLarge)
+                    .foregroundStyle(colors.primary)
+                    .padding(.horizontal, 24)
+                    .frame(minHeight: 44)
+                    .background(
+                        RoundedRectangle(cornerRadius: AppMetrics.buttonCornerRadius, style: .continuous)
+                            .fill(colors.primary.opacity(0.12))
+                    )
+            }
+            .buttonStyle(PressableButtonStyle())
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity, minHeight: 300)
+        .padding(.horizontal, 16)
+    }
+
+    private var resultsList: some View {
+        VStack(alignment: .leading, spacing: AppMetrics.itemSpacing) {
+            HStack(alignment: .center, spacing: 8) {
+                Text("Результаты поиска")
+                    .font(AppTypography.titleMedium)
+                    .foregroundStyle(colors.onBackground)
+
+                Spacer(minLength: 8)
+
+                Text("\(results.count)")
+                    .font(AppTypography.labelLarge)
+                    .foregroundStyle(colors.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(colors.primary.opacity(0.12))
+                    )
+                    .accessibilityLabel("Найдено: \(results.count)")
+            }
+
+            LazyVStack(spacing: AppMetrics.itemSpacing) {
+                ForEach(results) { bus in
+                    Button {
+                        open(bus)
+                    } label: {
+                        BusResultCard(bus: bus)
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .accessibilityLabel("\(bus.marka), \(bus.number)")
+                    .accessibilityHint("Открыть схему мест")
+                }
+            }
+        }
+    }
+
+    // MARK: Действия
+
+    /// Выполняет поиск по выбранному режиму и открывает единственный результат.
+    private func performSearch() {
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !trimmedQuery.isEmpty else {
+            results = []
+            didSearch = false
+            validationMessage = mode.emptyMessage
+            isSearchFieldFocused = true
+            return
+        }
+
+        validationMessage = nil
+
+        let matches: [Bus]
+        switch mode {
+        case .number:
+            matches = store.searchByNumber(trimmedQuery)
+        case .marka:
+            matches = store.searchByMarka(trimmedQuery)
+        }
+
+        results = matches
+        didSearch = true
+        isSearchFieldFocused = false
+
+        if matches.count == 1, let bus = matches.first {
+            path.append(bus)
+        }
+    }
+
+    private func open(_ bus: Bus) {
+        isSearchFieldFocused = false
+        path.append(bus)
+    }
+
+    private func selectMode(_ newMode: SearchMode) {
+        guard newMode != mode else { return }
+        mode = newMode
+        query = ""
+        results = []
+        didSearch = false
+        validationMessage = nil
+    }
+
+    private func clearQuery() {
+        query = ""
+        validationMessage = nil
+        results = []
+        didSearch = false
+    }
+
+    /// Сбрасывает прежние результаты при изменении текста запроса.
+    private func resetSearchState() {
+        validationMessage = nil
+        if didSearch {
+            didSearch = false
+            results = []
+        }
+    }
+}
+
+// MARK: - Режим поиска
+
+enum SearchMode: String, CaseIterable, Identifiable {
+    case number
+    case marka
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .number: return "По номеру"
+        case .marka: return "По марке"
+        }
+    }
+
+    var placeholder: String {
+        switch self {
+        case .number: return "Введите номер"
+        case .marka: return "Введите марку"
+        }
+    }
+
+    var emptyMessage: String {
+        switch self {
+        case .number: return "Введите номер автобуса"
+        case .marka: return "Введите марку автобуса"
+        }
+    }
+
+    var example: String {
+        switch self {
+        case .number: return "Например: А123ВС"
+        case .marka: return "Например: YUTONG"
+        }
+    }
+}
+
+// MARK: - Карточка результата
+
+/// Карточка автобуса в списке результатов поиска.
+struct BusResultCard: View {
+    let bus: Bus
+
+    @Environment(\.appColors) private var colors
+
+    var body: some View {
+        HStack(spacing: 16) {
+            ZStack {
+                Circle()
+                    .fill(colors.primary.opacity(0.12))
+                    .frame(width: 48, height: 48)
+                Image(systemName: "bus.fill")
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(colors.primary)
+            }
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(bus.marka)
+                    .font(AppTypography.titleMedium)
+                    .foregroundStyle(colors.onBackground)
+                    .lineLimit(1)
+
+                Text(bus.number)
+                    .font(AppTypography.bodyMedium)
+                    .foregroundStyle(colors.onSurfaceVariant)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            Image(systemName: "chevron.right")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(colors.onSurfaceVariant)
+                .accessibilityHidden(true)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: AppMetrics.cardCornerRadius, style: .continuous)
+                .fill(colors.surface)
+        )
+        .shadow(color: colors.cardShadow, radius: 8, x: 0, y: 2)
+        .contentShape(RoundedRectangle(cornerRadius: AppMetrics.cardCornerRadius, style: .continuous))
+    }
+}
