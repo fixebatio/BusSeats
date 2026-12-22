@@ -16,6 +16,22 @@ struct SearchView: View {
     @State private var path: [Bus] = []
     @FocusState private var isSearchFieldFocused: Bool
 
+    init(store: BusStore) {
+        _store = ObservedObject(wrappedValue: store)
+
+        #if DEBUG
+        if let scenario = ScreenshotScenario.current {
+            let initialState = scenario.initialState(store: store)
+            _mode = State(initialValue: initialState.mode)
+            _query = State(initialValue: initialState.query)
+            _results = State(initialValue: initialState.results)
+            _didSearch = State(initialValue: initialState.didSearch)
+            _validationMessage = State(initialValue: initialState.validationMessage)
+            _path = State(initialValue: initialState.path)
+        }
+        #endif
+    }
+
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
@@ -481,3 +497,65 @@ struct BusResultCard: View {
         .contentShape(RoundedRectangle(cornerRadius: AppMetrics.cardCornerRadius, style: .continuous))
     }
 }
+
+#if DEBUG
+// MARK: - Сценарии для скриншотов
+
+/// Начальное состояние экрана для автоматических скриншотов в симуляторе.
+/// В обычном запуске не используется: переменная окружения не задана.
+enum ScreenshotScenario: String {
+    case search
+    case results
+    case notFound
+    case seatMap
+    case fullSeatMap
+    case emptySeatMap
+
+    struct State {
+        var mode: SearchMode = .number
+        var query = ""
+        var results: [Bus] = []
+        var didSearch = false
+        var validationMessage: String?
+        var path: [Bus] = []
+    }
+
+    /// Сценарий из переменной окружения BUSSEATS_SCREENSHOT_CASE.
+    static var current: ScreenshotScenario? {
+        guard let rawValue = ProcessInfo.processInfo.environment["BUSSEATS_SCREENSHOT_CASE"] else {
+            return nil
+        }
+        return ScreenshotScenario(rawValue: rawValue)
+    }
+
+    /// Готовит состояние поиска для выбранного сценария.
+    func initialState(store: BusStore) -> State {
+        var state = State()
+
+        switch self {
+        case .search:
+            break
+        case .results:
+            state.query = "А"
+            state.results = store.searchByNumber("А")
+            state.didSearch = true
+        case .notFound:
+            state.query = "Х000ХХ"
+            state.results = []
+            state.didSearch = true
+        case .seatMap:
+            state.path = Self.bus(withNumber: "А123ВС", in: store).map { [$0] } ?? []
+        case .fullSeatMap:
+            state.path = Self.bus(withNumber: "Е789КХ", in: store).map { [$0] } ?? []
+        case .emptySeatMap:
+            state.path = Self.bus(withNumber: "В456ЕК", in: store).map { [$0] } ?? []
+        }
+
+        return state
+    }
+
+    private static func bus(withNumber number: String, in store: BusStore) -> Bus? {
+        store.searchByNumber(number).first
+    }
+}
+#endif

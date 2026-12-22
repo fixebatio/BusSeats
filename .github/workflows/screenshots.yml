@@ -1,0 +1,137 @@
+name: Simulator screenshots
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'BusSeats/**'
+      - 'BusSeats.xcodeproj/**'
+      - '.github/workflows/screenshots.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: simulator-screenshots
+  cancel-in-progress: true
+
+jobs:
+  screenshots:
+    runs-on: macos-26-intel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build for iOS Simulator
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project BusSeats.xcodeproj \
+            -scheme BusSeats \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Run simulator and capture screenshots
+        run: |
+          set -euo pipefail
+          APP_PATH="build/Build/Products/Debug-iphonesimulator/BusSeats.app"
+          test -d "$APP_PATH"
+
+          DEVICE_JSON=$(mktemp)
+          xcrun simctl list devices available -j > "$DEVICE_JSON"
+
+          DEVICE_UDID=$(python3 - "$DEVICE_JSON" <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1]))
+          for runtime in sorted(data["devices"], reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for device in data["devices"][runtime]:
+                  if device.get("isAvailable") and device.get("name", "").startswith("iPhone"):
+                      print(device["udid"])
+                      sys.exit(0)
+          sys.exit("No available iPhone simulator found")
+          PY
+          )
+          echo "Simulator UDID: $DEVICE_UDID"
+
+          DEVICE_NAME=$(python3 - "$DEVICE_JSON" "$DEVICE_UDID" <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1]))
+          for runtime, devices in data["devices"].items():
+              for device in devices:
+                  if device["udid"] == sys.argv[2]:
+                      print(device["name"])
+          PY
+          )
+          echo "Simulator device: $DEVICE_NAME"
+
+          xcrun simctl boot "$DEVICE_UDID" || true
+          xcrun simctl bootstatus "$DEVICE_UDID" -b
+
+          xcrun simctl status_bar "$DEVICE_UDID" override \
+            --time "9:41" \
+            --dataNetwork wifi \
+            --wifiMode active \
+            --wifiBars 3 \
+            --cellularMode active \
+            --cellularBars 4 \
+            --batteryState charged \
+            --batteryLevel 100 || true
+
+          xcrun simctl install "$DEVICE_UDID" "$APP_PATH"
+
+          mkdir -p screenshots
+          BUNDLE_ID="com.example.BusSeats"
+
+          capture() {
+            local scenario="$1"
+            local filename="$2"
+            local dark="$3"
+
+            xcrun simctl terminate "$DEVICE_UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
+            SIMCTL_CHILD_BUSSEATS_SCREENSHOT_CASE="$scenario" \
+            SIMCTL_CHILD_BUSSEATS_SCREENSHOT_DARK="$dark" \
+              xcrun simctl launch "$DEVICE_UDID" "$BUNDLE_ID"
+            sleep 4
+            xcrun simctl io "$DEVICE_UDID" screenshot "screenshots/$filename"
+          }
+
+          capture search        01-search-light.png        0
+          capture results       02-results-light.png       0
+          capture notFound      03-not-found-light.png     0
+          capture seatMap       04-seat-map-light.png      0
+          capture fullSeatMap   05-seat-map-full-light.png 0
+          capture emptySeatMap  06-seat-map-empty-light.png 0
+          capture seatMap       07-seat-map-dark.png       1
+
+          xcrun simctl terminate "$DEVICE_UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
+          ls -lh screenshots
+
+      - name: Upload screenshots artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BusSeats-screenshots
+          path: screenshots/*.png
+          if-no-files-found: error
+
+      - name: Publish screenshots to repository
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add screenshots/*.png
+          if git diff --cached --quiet; then
+            echo "Screenshots are unchanged"
+          else
+            git commit -m "Update simulator screenshots [skip ci]"
+            git push
+          fi
