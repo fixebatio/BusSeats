@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -18,17 +19,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,12 +43,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.busseats.AppMetrics
@@ -77,11 +84,15 @@ private const val DEFAULT_COLUMNS = 4
 /// Разделитель ячеек при сохранении сетки редактора в Bundle.
 private const val GRID_SEPARATOR = "\u001F"
 
+/// Максимальная длина номера/подписи места в редакторе.
+private const val MAX_SEAT_LABEL_LENGTH = 6
+
 // MARK: - Экран редактора схемы мест
 
 /**
  * Редактор схемы мест: сетка с кнопками «+ ряд» / «− ряд» и «+ место» / «− место».
- * Нажатие на клетку переключает «место ↔ пусто» (проход). «Сохранить» записывает
+ * Нажатие на клетку открывает диалог ввода номера/подписи места (можно ввести любое
+ * значение, например 50); «Убрать место» делает клетку проходом. «Сохранить» записывает
  * схему в [BusStore] на телефоне.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -106,21 +117,12 @@ fun SeatEditorScreen(
         .filter { it.isNotEmpty() }
         .joinToString(", ")
 
-    /// Переключает клетку: пустая становится местом со следующим номером, место — проходом.
-    fun toggleCell(rowIndex: Int, columnIndex: Int) {
-        grid = grid.mapIndexed { r, row ->
-            if (r != rowIndex) {
-                row
-            } else {
-                row.mapIndexed { c, current ->
-                    when {
-                        c != columnIndex -> current
-                        current == null -> nextSeatLabel(grid)
-                        else -> null
-                    }
-                }
-            }
-        }
+    // Клетка, для которой открыт диалог ввода номера места: (ряд, место).
+    var dialogCell by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+
+    /// Записывает в клетку новое значение (номер места или null — проход).
+    fun setCell(rowIndex: Int, columnIndex: Int, value: String?) {
+        grid = grid.withCell(rowIndex, columnIndex, value)
         validationMessage = null
     }
 
@@ -251,14 +253,14 @@ fun SeatEditorScreen(
             }
 
             Text(
-                text = "Нажимайте на клетки, чтобы отметить места или сделать проход. Номера мест присваиваются автоматически.",
+                text = "Нажимайте на клетки, чтобы ввести или изменить номер места (например, 50 или M1). Пустые клетки — проходы. Следующим пустым клеткам предлагается число на 1 больше уже введённого.",
                 style = AppTypography.bodyMedium,
                 color = colors.onSurfaceVariant,
             )
 
             EditorBoard(
                 grid = grid,
-                onToggle = { row, column -> toggleCell(row, column) },
+                onOpenCell = { row, column -> dialogCell = row to column },
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
@@ -282,6 +284,135 @@ fun SeatEditorScreen(
             )
         }
     }
+
+    // Диалог ввода номера места для выбранной клетки.
+    val cell = dialogCell
+    if (cell != null) {
+        val (rowIndex, columnIndex) = cell
+        val current = grid.getOrNull(rowIndex)?.getOrNull(columnIndex)
+        SeatNumberDialog(
+            initialValue = current ?: nextSeatLabel(grid),
+            isExistingSeat = current != null,
+            onDismiss = { dialogCell = null },
+            onRemove = {
+                setCell(rowIndex, columnIndex, null)
+                dialogCell = null
+            },
+            onConfirm = { value ->
+                setCell(rowIndex, columnIndex, value)
+                dialogCell = null
+            },
+        )
+    }
+}
+
+// MARK: - Диалог ввода номера места
+
+/**
+ * Диалог ручного ввода номера/подписи места: можно ввести любое значение
+ * (например, 50 вместо предложенного 1). Для уже заполненной клетки доступна кнопка «Убрать».
+ */
+@Composable
+private fun SeatNumberDialog(
+    initialValue: String,
+    isExistingSeat: Boolean,
+    onDismiss: () -> Unit,
+    onRemove: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    val colors = LocalAppColors.current
+    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    var draft by remember { mutableStateOf(initialValue) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        focusRequester.requestFocus()
+    }
+
+    fun confirm() {
+        val value = draft.trim()
+        if (value.isEmpty()) {
+            error = "Введите номер места или нажмите «Убрать»."
+            return
+        }
+        focusManager.clearFocus()
+        onConfirm(value.take(MAX_SEAT_LABEL_LENGTH))
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surface,
+        titleContentColor = colors.onBackground,
+        textContentColor = colors.onSurfaceVariant,
+        title = {
+            Text(
+                text = if (isExistingSeat) "Изменить место" else "Новое место",
+                style = AppTypography.titleLarge,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Введите номер или подпись места — например, 50 или M1. Следующим пустым клеткам будет предлагаться число на 1 больше.",
+                    style = AppTypography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                )
+
+                BusTextField(
+                    label = "Номер места",
+                    placeholder = "Например: 50",
+                    value = draft,
+                    onValueChange = { newValue ->
+                        draft = newValue.take(MAX_SEAT_LABEL_LENGTH)
+                        error = null
+                    },
+                    imeAction = ImeAction.Done,
+                    onImeAction = { confirm() },
+                    isError = error != null,
+                    modifier = Modifier.focusRequester(focusRequester),
+                )
+
+                val message = error
+                if (message != null) {
+                    ValidationErrorText(text = message)
+                }
+
+                if (isExistingSeat) {
+                    TextButton(
+                        onClick = {
+                            focusManager.clearFocus()
+                            onRemove()
+                        },
+                    ) {
+                        Text(
+                            text = "Убрать место (сделать проходом)",
+                            style = AppTypography.labelLarge,
+                            color = colors.error,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { confirm() }) {
+                Text(
+                    text = "Сохранить",
+                    style = AppTypography.labelLarge,
+                    color = colors.primary,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text = "Отмена",
+                    style = AppTypography.labelLarge,
+                    color = colors.primary,
+                )
+            }
+        },
+    )
 }
 
 // MARK: - Сетка редактора
@@ -290,7 +421,7 @@ fun SeatEditorScreen(
 @Composable
 private fun EditorBoard(
     grid: List<List<String?>>,
-    onToggle: (row: Int, column: Int) -> Unit,
+    onOpenCell: (row: Int, column: Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAppColors.current
@@ -332,7 +463,7 @@ private fun EditorBoard(
                         row.forEachIndexed { columnIndex, seat ->
                             EditorCell(
                                 seat = seat,
-                                onClick = { onToggle(rowIndex, columnIndex) },
+                                onClick = { onOpenCell(rowIndex, columnIndex) },
                             )
                         }
                     }
@@ -386,12 +517,12 @@ private fun EditorCell(
                     )
                 }
             )
-            .toggleable(
-                value = filled,
+            .clickable(
                 interactionSource = interactionSource,
                 indication = null,
-                role = Role.Checkbox,
-                onValueChange = { onClick() },
+                onClickLabel = if (filled) "Изменить номер места" else "Добавить место",
+                role = Role.Button,
+                onClick = onClick,
             )
             .semantics {
                 contentDescription = if (filled) "Место $seat" else "Пустая клетка"
@@ -419,6 +550,28 @@ private fun EditorCell(
 }
 
 // MARK: - Преобразования сетки
+
+/// Возвращает новую сетку, в которой клетка [rowIndex] × [columnIndex] заменена на [value]
+/// (null — пустая клетка-проход).
+private fun List<List<String?>>.withCell(
+    rowIndex: Int,
+    columnIndex: Int,
+    value: String?,
+): List<List<String?>> {
+    val rows = ArrayList<List<String?>>(size)
+    forEachIndexed { r, row ->
+        if (r != rowIndex) {
+            rows.add(row)
+        } else {
+            val cells = ArrayList<String?>(row.size)
+            row.forEachIndexed { c, cell ->
+                cells.add(if (c == columnIndex) value else cell)
+            }
+            rows.add(cells)
+        }
+    }
+    return rows
+}
 
 /// Следующий свободный номер места: максимальный числовой номер + 1
 /// (если числовых мест ещё нет — количество занятых мест + 1).

@@ -4,7 +4,8 @@ import SwiftUI
 // MARK: - Редактор схемы мест
 
 /// Редактор схемы мест: сетка с кнопками «+ ряд» / «− ряд» и «+ место» / «− место».
-/// Нажатие на клетку переключает «место ↔ пусто» (проход), «Сохранить» записывает схему в BusStore.
+/// Нажатие на клетку открывает ввод номера/подписи места (можно ввести любое значение,
+/// например 50), «Убрать место» делает клетку проходом, «Сохранить» записывает схему в BusStore.
 struct SeatEditorView: View {
     let route: SeatEditorRoute
     let onSave: (_ seats: [[String]]) -> Void
@@ -12,12 +13,16 @@ struct SeatEditorView: View {
     @Environment(\.appColors) private var colors
     @State private var grid: [[String?]]
     @State private var validationMessage: String?
+    @State private var dialogCell: SeatEditorCell?
+    @State private var seatDraft = ""
 
     /// Максимальные размеры сетки мест в редакторе.
     private static let maxRows = 20
     private static let maxColumns = 10
     /// Размер новой сетки по умолчанию (4 ряда × 4 места).
     private static let defaultSize = 4
+    /// Максимальная длина номера/подписи места.
+    private static let maxSeatLabelLength = 6
 
     init(route: SeatEditorRoute, onSave: @escaping (_ seats: [[String]]) -> Void) {
         self.route = route
@@ -41,7 +46,7 @@ struct SeatEditorView: View {
             header
             sizeControls
 
-            Text("Нажимайте на клетки, чтобы отметить места или сделать проход. Номера мест присваиваются автоматически.")
+            Text("Нажимайте на клетки, чтобы ввести или изменить номер места (например, 50 или M1). Пустые клетки — проходы. Следующим пустым клеткам предлагается число на 1 больше уже введённого.")
                 .font(AppTypography.bodyMedium)
                 .foregroundStyle(colors.onSurfaceVariant)
                 .fixedSize(horizontal: false, vertical: true)
@@ -66,6 +71,42 @@ struct SeatEditorView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(colors.background, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
+        .alert("Номер места", isPresented: dialogBinding, presenting: dialogCell) { cell in
+            TextField("Например: 50", text: $seatDraft)
+                .textInputAutocapitalization(.characters)
+                .autocorrectionDisabled()
+
+            Button("Сохранить") {
+                confirmDialog(for: cell)
+            }
+
+            if cell.isExistingSeat {
+                Button("Убрать место", role: .destructive) {
+                    setCell(row: cell.row, column: cell.column, value: nil)
+                    dialogCell = nil
+                }
+            }
+
+            Button("Отмена", role: .cancel) {
+                dialogCell = nil
+            }
+        } message: { cell in
+            Text(
+                cell.isExistingSeat
+                    ? "Измените номер или подпись места (например, 50 или M1) либо уберите место — клетка станет проходом."
+                    : "Введите номер или подпись места — например, 50 или M1. Следующим пустым клеткам будет предлагаться число на 1 больше."
+            )
+        }
+    }
+
+    /// Привязка показа диалога ввода номера места.
+    private var dialogBinding: Binding<Bool> {
+        Binding(
+            get: { dialogCell != nil },
+            set: { isPresented in
+                if !isPresented { dialogCell = nil }
+            }
+        )
     }
 
     // MARK: Заголовок
@@ -185,7 +226,7 @@ struct SeatEditorView: View {
         let filled = seat != nil
 
         return Button {
-            toggle(row: row, column: column)
+            openDialog(row: row, column: column)
         } label: {
             ZStack {
                 if let seat {
@@ -212,8 +253,7 @@ struct SeatEditorView: View {
         }
         .buttonStyle(SeatButtonStyle())
         .accessibilityLabel(filled ? "Место \(seat ?? "")" : "Пустая клетка")
-        .accessibilityHint(filled ? "Убрать место" : "Добавить место")
-        .accessibilityAddTraits(filled ? [.isSelected] : [])
+        .accessibilityHint(filled ? "Изменить номер места" : "Добавить место")
     }
 
     // MARK: Сохранение
@@ -241,14 +281,29 @@ struct SeatEditorView: View {
 
     // MARK: Действия с клетками
 
-    /// Переключает клетку: пустая становится местом со следующим номером, место — проходом.
-    private func toggle(row: Int, column: Int) {
+    /// Открывает диалог ввода номера для клетки: для пустой предлагается следующий номер,
+    /// для заполненной — её текущий номер для изменения.
+    private func openDialog(row: Int, column: Int) {
         guard grid.indices.contains(row), grid[row].indices.contains(column) else { return }
-        if grid[row][column] == nil {
-            grid[row][column] = nextSeatLabel()
-        } else {
-            grid[row][column] = nil
-        }
+        let current = grid[row][column]
+        seatDraft = current ?? nextSeatLabel()
+        dialogCell = SeatEditorCell(row: row, column: column, isExistingSeat: current != nil)
+    }
+
+    /// Сохраняет введённый в диалоге номер места (не длиннее 6 символов).
+    private func confirmDialog(for cell: SeatEditorCell) {
+        let value = String(
+            seatDraft.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxSeatLabelLength)
+        )
+        dialogCell = nil
+        guard !value.isEmpty else { return }
+        setCell(row: cell.row, column: cell.column, value: value)
+    }
+
+    /// Записывает в клетку новое значение: номер места или nil — проход.
+    private func setCell(row: Int, column: Int, value: String?) {
+        guard grid.indices.contains(row), grid[row].indices.contains(column) else { return }
+        grid[row][column] = value
         validationMessage = nil
     }
 
@@ -281,4 +336,14 @@ struct SeatEditorView: View {
             }
         }
     }
+}
+
+// MARK: - Клетка для диалога ввода
+
+/// Клетка редактора, для которой открыт диалог ввода номера/подписи места.
+private struct SeatEditorCell: Identifiable {
+    let row: Int
+    let column: Int
+    let isExistingSeat: Bool
+    let id = UUID()
 }
