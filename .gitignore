@@ -1,0 +1,16 @@
+# Xcode
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+*.xccheckout
+DerivedData/
+build/
+*.xcarchive
+*.ipa
+
+# macOS
+.DS_Store
+
+# Python/прочее
+__pycache__/
+*.pyc
