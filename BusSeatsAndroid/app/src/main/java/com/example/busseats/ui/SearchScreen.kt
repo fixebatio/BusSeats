@@ -1,0 +1,647 @@
+package com.example.busseats.ui
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.example.busseats.AppMetrics
+import com.example.busseats.AppTypography
+import com.example.busseats.BusIconBadge
+import com.example.busseats.LocalAppColors
+import com.example.busseats.PrimaryButton
+import com.example.busseats.R
+import com.example.busseats.SearchState
+import com.example.busseats.TonalButton
+import com.example.busseats.data.BusStore
+import com.example.busseats.model.Bus
+import com.example.busseats.model.SearchMode
+import com.example.busseats.pressable
+
+// MARK: - Экран поиска
+
+/// Экран «Найти автобус»: сегменты режима, поле поиска, кнопка «Найти» и область результатов.
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun SearchScreen(
+    store: BusStore,
+    state: SearchState,
+    onOpenBus: (Bus) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalAppColors.current
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusRequester = remember { FocusRequester() }
+    var focusRequestId by remember { mutableIntStateOf(0) }
+    var isSearchFieldFocused by remember { mutableStateOf(false) }
+
+    val validationMessage = state.validationMessage
+
+    // Цвет и толщина рамки поля: ошибка → красная, фокус → основная, иначе прозрачная.
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            validationMessage != null -> colors.error
+            isSearchFieldFocused -> colors.primary
+            else -> Color.Transparent
+        },
+        animationSpec = tween(durationMillis = 150),
+        label = "fieldBorderColor",
+    )
+    val borderWidth by animateDpAsState(
+        targetValue = if (isSearchFieldFocused) 2.dp else 1.5.dp,
+        animationSpec = tween(durationMillis = 150),
+        label = "fieldBorderWidth",
+    )
+
+    // Фокус и клавиатура при попытке поиска с пустым полем.
+    LaunchedEffect(focusRequestId) {
+        if (focusRequestId > 0) {
+            focusRequester.requestFocus()
+            keyboard?.show()
+        }
+    }
+
+    val results = remember(state.resultIds, store.buses) {
+        state.resultIds.mapNotNull { id -> store.buses.firstOrNull { it.id == id } }
+    }
+
+    // Выполняет поиск и открывает схему, если найден ровно один автобус.
+    fun performSearch() {
+        val singleMatch = state.submit(store)
+
+        if (state.validationMessage != null) {
+            focusRequestId += 1
+            return
+        }
+
+        focusManager.clearFocus()
+        keyboard?.hide()
+
+        if (singleMatch != null) {
+            isSearchFieldFocused = false
+            onOpenBus(singleMatch)
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .imePadding()
+            .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = AppMetrics.screenPadding)
+            .padding(top = 8.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(AppMetrics.sectionSpacing),
+    ) {
+        Text(
+            text = "Найти автобус",
+            style = AppTypography.headlineMedium,
+            color = colors.onBackground,
+        )
+
+        Column(verticalArrangement = Arrangement.spacedBy(AppMetrics.itemSpacing)) {
+            ModePicker(
+                selectedMode = state.mode,
+                onSelectMode = { newMode -> state.selectMode(newMode) },
+            )
+
+            SearchFieldWithValidation(
+                value = state.query,
+                placeholder = state.mode.placeholder,
+                validationMessage = validationMessage,
+                isFocused = isSearchFieldFocused,
+                onFocusChanged = { isSearchFieldFocused = it },
+                onValueChange = { newValue -> state.updateQuery(newValue) },
+                onClear = {
+                    isSearchFieldFocused = false
+                    state.clearQuery()
+                },
+                onSubmit = { performSearch() },
+                borderColor = borderColor,
+                borderWidth = borderWidth,
+                focusRequester = focusRequester,
+            )
+
+            PrimaryButton(
+                text = "Найти",
+                onClick = { performSearch() },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        ResultsArea(
+            store = store,
+            state = state,
+            results = results,
+            onOpenBus = onOpenBus,
+            onRetryLoad = { store.load() },
+        )
+    }
+}
+
+// MARK: - Переключатель режима
+
+/// Сегментированный переключатель «По номеру» / «По марке» в стиле Material 3.
+@Composable
+private fun ModePicker(
+    selectedMode: SearchMode,
+    onSelectMode: (SearchMode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalAppColors.current
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AppMetrics.fieldCornerRadius))
+            .background(colors.surfaceContainer)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        SearchMode.entries.forEach { mode ->
+            val selected = mode == selectedMode
+            val background by animateColorAsState(
+                targetValue = if (selected) colors.primary else colors.primary.copy(alpha = 0f),
+                animationSpec = tween(durationMillis = 200),
+                label = "modeBackground",
+            )
+            val contentColor by animateColorAsState(
+                targetValue = if (selected) colors.onPrimary else colors.onSurfaceVariant,
+                animationSpec = tween(durationMillis = 200),
+                label = "modeContentColor",
+            )
+            val interactionSource = remember { MutableInteractionSource() }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(background)
+                    .clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        role = Role.Tab,
+                    ) { onSelectMode(mode) }
+                    .semantics { this.selected = selected },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = mode.title,
+                    style = AppTypography.labelLarge,
+                    color = contentColor,
+                )
+            }
+        }
+    }
+}
+
+// MARK: - Поле поиска
+
+/// Поле ввода с иконкой лупы, кнопкой очистки и сообщением валидации под ним.
+@Composable
+private fun SearchFieldWithValidation(
+    value: String,
+    placeholder: String,
+    validationMessage: String?,
+    isFocused: Boolean,
+    onFocusChanged: (Boolean) -> Unit,
+    onValueChange: (String) -> Unit,
+    onClear: () -> Unit,
+    onSubmit: () -> Unit,
+    borderColor: Color,
+    borderWidth: Dp,
+    focusRequester: FocusRequester,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalAppColors.current
+    val shape = RoundedCornerShape(AppMetrics.fieldCornerRadius)
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = AppMetrics.fieldMinHeight)
+                .clip(shape)
+                .background(colors.surfaceContainer)
+                .border(width = borderWidth, color = borderColor, shape = shape)
+                .padding(start = 16.dp, end = if (value.isEmpty()) 16.dp else 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_search),
+                contentDescription = null,
+                tint = if (isFocused) colors.primary else colors.onSurfaceVariant,
+                modifier = Modifier.size(22.dp),
+            )
+
+            Spacer(Modifier.width(12.dp))
+
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        style = AppTypography.bodyLarge,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                        .onFocusChanged { onFocusChanged(it.isFocused) },
+                    textStyle = AppTypography.bodyLarge.copy(color = colors.onBackground),
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Characters,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Search,
+                    ),
+                    keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+                    singleLine = true,
+                    cursorBrush = SolidColor(colors.primary),
+                    decorationBox = { innerTextField ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = AppMetrics.fieldMinHeight),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            innerTextField()
+                        }
+                    },
+                )
+            }
+
+            if (value.isNotEmpty()) {
+                IconButton(
+                    onClick = onClear,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_close),
+                        contentDescription = "Очистить поле",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
+
+        if (validationMessage != null) {
+            Row(
+                modifier = Modifier.padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_error),
+                    contentDescription = null,
+                    tint = colors.error,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = validationMessage,
+                    style = AppTypography.bodyMedium,
+                    color = colors.error,
+                )
+            }
+        }
+    }
+}
+
+// MARK: - Область результатов
+
+@Composable
+private fun ResultsArea(
+    store: BusStore,
+    state: SearchState,
+    results: List<Bus>,
+    onOpenBus: (Bus) -> Unit,
+    onRetryLoad: () -> Unit,
+) {
+    val loadError = store.loadError
+
+    when {
+        loadError != null -> LoadErrorState(message = loadError, onRetry = onRetryLoad)
+        !state.didSearch -> InitialState(mode = state.mode)
+        results.isEmpty() -> NotFoundState()
+        else -> ResultsList(results = results, onOpenBus = onOpenBus)
+    }
+}
+
+/// Стартовое состояние до первого поиска.
+@Composable
+private fun InitialState(mode: SearchMode, modifier: Modifier = Modifier) {
+    val colors = LocalAppColors.current
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 280.dp)
+            .padding(horizontal = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+    ) {
+        BusIconBadge(
+            background = colors.surfaceContainer,
+            tint = colors.primary,
+            size = 96.dp,
+            iconSize = 40.dp,
+        )
+
+        Text(
+            text = "Схемы мест под рукой",
+            style = AppTypography.titleMedium,
+            color = colors.onBackground,
+            textAlign = TextAlign.Center,
+        )
+
+        Text(
+            text = "Введите госномер или марку автобуса — справочник работает без интернета.",
+            style = AppTypography.bodyMedium,
+            color = colors.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+
+        Text(
+            text = mode.example,
+            style = AppTypography.labelLarge,
+            color = colors.primary,
+            modifier = Modifier
+                .padding(top = 4.dp)
+                .clip(CircleShape)
+                .background(colors.primary.copy(alpha = 0.10f))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        )
+    }
+}
+
+/// Состояние «Автобус не найден».
+@Composable
+private fun NotFoundState(modifier: Modifier = Modifier) {
+    val colors = LocalAppColors.current
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 300.dp)
+            .padding(horizontal = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+    ) {
+        BusIconBadge(
+            background = colors.surfaceContainer,
+            tint = colors.onSurfaceVariant,
+            size = 96.dp,
+            iconSize = 40.dp,
+        )
+
+        Text(
+            text = "Автобус не найден",
+            style = AppTypography.titleLarge,
+            color = colors.onBackground,
+            textAlign = TextAlign.Center,
+        )
+
+        Text(
+            text = "Проверьте номер или марку и попробуйте ещё раз.",
+            style = AppTypography.bodyMedium,
+            color = colors.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/// Состояние ошибки загрузки справочника с кнопкой «Повторить».
+@Composable
+private fun LoadErrorState(
+    message: String,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalAppColors.current
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 300.dp)
+            .padding(horizontal = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+    ) {
+        BusIconBadge(
+            background = colors.surfaceContainer,
+            tint = colors.error,
+            size = 96.dp,
+            iconSize = 38.dp,
+        )
+
+        Text(
+            text = "Не удалось загрузить справочник",
+            style = AppTypography.titleLarge,
+            color = colors.onBackground,
+            textAlign = TextAlign.Center,
+        )
+
+        Text(
+            text = message,
+            style = AppTypography.bodyMedium,
+            color = colors.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+
+        TonalButton(
+            text = "Повторить",
+            onClick = onRetry,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+    }
+}
+
+/// Список найденных автобусов с заголовком и счётчиком.
+@Composable
+private fun ResultsList(
+    results: List<Bus>,
+    onOpenBus: (Bus) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalAppColors.current
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(AppMetrics.itemSpacing),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Результаты поиска",
+                style = AppTypography.titleMedium,
+                color = colors.onBackground,
+                modifier = Modifier.weight(1f),
+            )
+
+            Text(
+                text = results.size.toString(),
+                style = AppTypography.labelLarge,
+                color = colors.primary,
+                modifier = Modifier
+                    .padding(start = 8.dp)
+                    .clip(CircleShape)
+                    .background(colors.primary.copy(alpha = 0.12f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .clearAndSetSemantics { contentDescription = "Найдено: ${results.size}" },
+            )
+        }
+
+        results.forEach { bus ->
+            key(bus.id) {
+                BusResultCard(bus = bus, onClick = { onOpenBus(bus) })
+            }
+        }
+    }
+}
+
+// MARK: - Карточка результата
+
+/// Карточка автобуса в списке результатов поиска.
+@Composable
+fun BusResultCard(
+    bus: Bus,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalAppColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(AppMetrics.cardCornerRadius)
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .pressable(
+                interactionSource = interactionSource,
+                onClick = onClick,
+                onClickLabel = "Открыть схему мест",
+            )
+            .shadow(
+                elevation = AppMetrics.cardElevation,
+                shape = shape,
+                clip = false,
+                ambientColor = colors.cardShadow,
+                spotColor = colors.cardShadow,
+            )
+            .clip(shape)
+            .background(colors.surface)
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        BusIconBadge(
+            background = colors.primary.copy(alpha = 0.12f),
+            tint = colors.primary,
+            size = 48.dp,
+            iconSize = 22.dp,
+        )
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = bus.marka,
+                style = AppTypography.titleMedium,
+                color = colors.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = bus.number,
+                style = AppTypography.bodyMedium,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Icon(
+            painter = painterResource(R.drawable.ic_chevron_right),
+            contentDescription = null,
+            tint = colors.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}

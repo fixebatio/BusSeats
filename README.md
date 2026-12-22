@@ -2,6 +2,8 @@
 
 Офлайн-справочник схем мест в автобусах для iPhone (iOS 17+). SwiftUI, без сети и сторонних библиотек.
 
+> **Нужна версия для Android?** Она лежит в папке [`BusSeatsAndroid/`](BusSeatsAndroid/README.md): Kotlin + Jetpack Compose, Material 3, тот же справочник `buses.json` и дизайн, поддержка Android 8.0+ (включая Android 17 на Xiaomi 14 и Samsung Galaxy S26). Готовый APK собирается через GitHub Actions (`Build Android APK`) и публикуется в релизе `android-latest`.
+
 > **Новичок и нужна инструкция «буквально по кнопкам»?** Откройте [ПОШАГОВАЯ_ИНСТРУКЦИЯ.md](ПОШАГОВАЯ_ИНСТРУКЦИЯ.md): там разобраны подготовка Xcode, запуск на iPhone, сборка `.ipa`, GitHub Actions без Mac, AltStore и SideStore, режим разработчика и частые ошибки.
 
 ## Возможности

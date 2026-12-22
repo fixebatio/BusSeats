@@ -1,0 +1,73 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'BusSeatsAndroid/**'
+      - '.github/workflows/build-android.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK packages
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "platform-tools" "platforms;android-37.2" "build-tools;37.0.0"
+
+      - name: Make gradlew executable
+        run: chmod +x BusSeatsAndroid/gradlew
+
+      - name: Build release APK
+        working-directory: BusSeatsAndroid
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Prepare APK
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp BusSeatsAndroid/app/build/outputs/apk/release/app-release.apk dist/BusSeats-android.apk
+          ls -lh dist
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BusSeats-android-apk
+          path: dist/BusSeats-android.apk
+          if-no-files-found: error
+
+      - name: Publish APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view android-latest > /dev/null 2>&1 || \
+            gh release create android-latest \
+              --title "BusSeats для Android (последняя сборка)" \
+              --notes "APK для Android 8.0+ (включая Android 17). Скачайте BusSeats-android.apk и установите на телефон." \
+              --latest=false
+          gh release upload android-latest dist/BusSeats-android.apk --clobber

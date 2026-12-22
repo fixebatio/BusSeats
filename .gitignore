@@ -7,6 +7,7 @@ DerivedData/
 build/
 *.xcarchive
 *.ipa
+*.apk
 
 # macOS
 .DS_Store
