@@ -15,6 +15,7 @@ struct SeatEditorView: View {
     @State private var validationMessage: String?
     @State private var dialogCell: SeatEditorCell?
     @State private var seatDraft = ""
+    @State private var feedbackTrigger = 0
 
     /// Максимальные размеры сетки мест в редакторе.
     private static let maxRows = 20
@@ -71,6 +72,7 @@ struct SeatEditorView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(colors.background, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
+        .sensoryFeedback(.impact(weight: .light), trigger: feedbackTrigger)
         .alert("Номер места", isPresented: dialogBinding, presenting: dialogCell) { cell in
             TextField("Например: 50", text: $seatDraft)
                 .textInputAutocapitalization(.characters)
@@ -301,10 +303,16 @@ struct SeatEditorView: View {
     }
 
     /// Записывает в клетку новое значение: номер места или nil — проход.
+    /// При изменении места даёт лёгкий виброотклик.
     private func setCell(row: Int, column: Int, value: String?) {
         guard grid.indices.contains(row), grid[row].indices.contains(column) else { return }
+        guard grid[row][column] != value else {
+            validationMessage = nil
+            return
+        }
         grid[row][column] = value
         validationMessage = nil
+        feedbackTrigger += 1
     }
 
     /// Следующий свободный номер: максимальный числовой номер + 1

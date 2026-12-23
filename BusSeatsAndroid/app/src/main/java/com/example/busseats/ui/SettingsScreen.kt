@@ -1,6 +1,7 @@
 package com.example.busseats.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -45,6 +48,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.busseats.AccentPalette
 import com.example.busseats.AppMetrics
 import com.example.busseats.AppPreferences
 import com.example.busseats.AppTheme
@@ -127,6 +131,11 @@ fun SettingsScreen(
         ) {
             themeSection(selectedTheme = selectedTheme, onSelectTheme = { prefs.selectTheme(it) })
 
+            paletteSection(
+                selectedPalette = prefs.palette,
+                onSelectPalette = { prefs.selectPalette(it) },
+            )
+
             catalogSection(
                 myBuses = myBuses,
                 onAddBus = onAddBus,
@@ -164,6 +173,7 @@ fun SettingsScreen(
                 TextButton(
                     onClick = {
                         store.deleteCustomBus(deleting.id)
+                        prefs.removeRecentBus(deleting.id)
                         pendingDelete = null
                     },
                 ) {
@@ -206,6 +216,124 @@ private fun ColumnScope.themeSection(
                     onClick = { onSelectTheme(theme) },
                 )
             }
+        }
+    }
+}
+
+// MARK: - Раздел «Цветовая схема»
+
+/// Выбор цветовой схемы (акцента): меняет основной цвет, фон, карточки и надписи.
+@Composable
+private fun ColumnScope.paletteSection(
+    selectedPalette: AccentPalette,
+    onSelectPalette: (AccentPalette) -> Unit,
+) {
+    val colors = LocalAppColors.current
+    val darkPreview = colors.background.luminance() < 0.5f
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(AppMetrics.itemSpacing),
+    ) {
+        SectionTitle("Цветовая схема")
+
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            AccentPalette.entries.chunked(2).forEach { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    pair.forEach { palette ->
+                        PaletteOption(
+                            palette = palette,
+                            selected = palette == selectedPalette,
+                            darkPreview = darkPreview,
+                            onClick = { onSelectPalette(palette) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (pair.size == 1) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+
+        Text(
+            text = "Меняет основной цвет, фон, карточки и цвет надписей. Выбор сохраняется на телефоне.",
+            style = AppTypography.bodyMedium,
+            color = colors.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+    }
+}
+
+/// Кнопка выбора цветовой схемы: миниатюра палитры, название и галочка у выбранной.
+@Composable
+private fun PaletteOption(
+    palette: AccentPalette,
+    selected: Boolean,
+    darkPreview: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalAppColors.current
+    val (previewBackground, previewAccent, _) = palette.previewColors(darkPreview)
+    val shape = RoundedCornerShape(16.dp)
+
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(
+                if (selected) colors.primary.copy(alpha = 0.10f) else colors.surfaceContainer.copy(alpha = 0.7f)
+            )
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.14f),
+                shape = shape,
+            )
+            .clickable(
+                role = Role.RadioButton,
+                onClickLabel = "Выбрать цветовую схему ${palette.title}",
+                onClick = onClick,
+            )
+            .semantics { this.selected = selected }
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(previewBackground)
+                .border(1.dp, colors.onSurfaceVariant.copy(alpha = 0.2f), RoundedCornerShape(8.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(previewAccent),
+            )
+        }
+
+        Text(
+            text = palette.title,
+            style = AppTypography.labelLarge,
+            color = if (selected) colors.primary else colors.onBackground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+
+        if (selected) {
+            Icon(
+                painter = painterResource(R.drawable.ic_check),
+                contentDescription = "Выбрано",
+                tint = colors.primary,
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
 }

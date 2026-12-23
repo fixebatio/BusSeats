@@ -100,20 +100,139 @@ data class AppColors(
 /// Текущая палитра приложения для светлой или тёмной темы.
 val LocalAppColors = staticCompositionLocalOf { AppColors.Light }
 
+/// Цветовая схема (акцент): меняет основной цвет, фон, карточки и надписи.
+enum class AccentPalette(val id: String, val title: String, val description: String) {
+    Blue("blue", "Синий", "Классический синий акцент"),
+    Green("green", "Зелёный", "Свежий зелёный акцент"),
+    Teal("teal", "Бирюзовый", "Спокойный бирюзовый акцент"),
+    Violet("violet", "Фиолетовый", "Выразительный фиолетовый акцент"),
+    Orange("orange", "Оранжевый", "Тёплый оранжевый акцент"),
+    Rose("rose", "Розовый", "Мягкий розовый акцент");
+
+    /// Палитра для выбранной темы и схемы (светлая, тёмная, AMOLED).
+    fun colors(darkTheme: Boolean, amoled: Boolean = false): AppColors {
+        if (this == Blue) {
+            return when {
+                amoled -> AppColors.Amoled
+                darkTheme -> AppColors.Dark
+                else -> AppColors.Light
+            }
+        }
+        return if (darkTheme) darkColors(amoled) else lightColors()
+    }
+
+    /// Цвета миниатюры палитры для списка выбора: фон, акцент и цвет текста.
+    fun previewColors(darkTheme: Boolean): Triple<Color, Color, Color> {
+        val sample = colors(darkTheme = darkTheme, amoled = false)
+        return Triple(sample.background, sample.primary, sample.onBackground)
+    }
+
+    private fun lightColors(): AppColors = when (this) {
+        Green -> lightPalette(
+            0xFFF3F8F3, 0xFFFFFFFF, 0xFFE4F0E6, 0xFF1E7E34, 0xFFFFFFFF, 0xFF1B2A1D, 0xFF566B59,
+        )
+        Teal -> lightPalette(
+            0xFFF2F8F8, 0xFFFFFFFF, 0xFFE1F0F0, 0xFF00796B, 0xFFFFFFFF, 0xFF182A2A, 0xFF516869,
+        )
+        Violet -> lightPalette(
+            0xFFF6F4FB, 0xFFFFFFFF, 0xFFEAE5F5, 0xFF6741D9, 0xFFFFFFFF, 0xFF211B2E, 0xFF635B75,
+        )
+        Orange -> lightPalette(
+            0xFFFBF6F1, 0xFFFFFFFF, 0xFFF3E8DC, 0xFFB45309, 0xFFFFFFFF, 0xFF2C2016, 0xFF6E5D4F,
+        )
+        Rose -> lightPalette(
+            0xFFFBF4F6, 0xFFFFFFFF, 0xFFF4E4E9, 0xFFB8285C, 0xFFFFFFFF, 0xFF2C1B21, 0xFF6E5760,
+        )
+        else -> AppColors.Light
+    }
+
+    private fun darkColors(amoled: Boolean): AppColors = when (this) {
+        Green -> darkPalette(
+            amoled, 0xFF0F1511, 0xFF18211A, 0xFF243128, 0xFF7DD68C, 0xFF0B2B12, 0xFFE4EFE5,
+            0xFF9BB09D, 0xFF0A110B, 0xFF142018,
+        )
+        Teal -> darkPalette(
+            amoled, 0xFF0D1515, 0xFF162121, 0xFF213030, 0xFF5FD6C6, 0xFF003731, 0xFFDFF1EF,
+            0xFF94B2AF, 0xFF081111, 0xFF122020,
+        )
+        Violet -> darkPalette(
+            amoled, 0xFF121019, 0xFF1B1726, 0xFF282236, 0xFFB79CFF, 0xFF2A1660, 0xFFEAE4F5,
+            0xFFA79FB8, 0xFF0C0914, 0xFF181322,
+        )
+        Orange -> darkPalette(
+            amoled, 0xFF17120D, 0xFF221A13, 0xFF32271D, 0xFFFFB870, 0xFF4A2800, 0xFFF3E7DA,
+            0xFFBFAE9D, 0xFF120C07, 0xFF20170F,
+        )
+        Rose -> darkPalette(
+            amoled, 0xFF171013, 0xFF22171B, 0xFF32232A, 0xFFFF9CB8, 0xFF5A1130, 0xFFF3E3E8,
+            0xFFBFA6AF, 0xFF120A0E, 0xFF20141A,
+        )
+        else -> AppColors.Dark
+    }
+
+    private fun lightPalette(
+        background: Long,
+        surface: Long,
+        surfaceContainer: Long,
+        primary: Long,
+        onPrimary: Long,
+        onBackground: Long,
+        onSurfaceVariant: Long,
+    ): AppColors = AppColors(
+        background = Color(background),
+        surface = Color(surface),
+        surfaceContainer = Color(surfaceContainer),
+        primary = Color(primary),
+        onPrimary = Color(onPrimary),
+        onBackground = Color(onBackground),
+        onSurfaceVariant = Color(onSurfaceVariant),
+        success = Color(0xFF1E8E3E),
+        error = Color(0xFFD93025),
+        cardShadow = Color(0x14000000),
+    )
+
+    private fun darkPalette(
+        amoled: Boolean,
+        darkBackground: Long,
+        darkSurface: Long,
+        darkContainer: Long,
+        primary: Long,
+        onPrimary: Long,
+        onBackground: Long,
+        onSurfaceVariant: Long,
+        amoledSurface: Long,
+        amoledContainer: Long,
+    ): AppColors = AppColors(
+        background = Color(if (amoled) 0xFF000000 else darkBackground),
+        surface = Color(if (amoled) amoledSurface else darkSurface),
+        surfaceContainer = Color(if (amoled) amoledContainer else darkContainer),
+        primary = Color(primary),
+        onPrimary = Color(onPrimary),
+        onBackground = Color(onBackground),
+        onSurfaceVariant = Color(onSurfaceVariant),
+        success = Color(0xFF81C995),
+        error = Color(0xFFF28B82),
+        cardShadow = Color(0x14000000),
+    )
+
+    companion object {
+        /// Восстанавливает цветовую схему по строковому ключу из настроек; неизвестное значение — синяя.
+        fun fromId(id: String?): AccentPalette = entries.firstOrNull { it.id == id } ?: Blue
+    }
+}
+
 /// Тема BusSeats: передаёт палитру и базовую схему Material 3.
 /// [amoled] включает чёрную AMOLED-палитру (всегда тёмная, фон #000000).
+/// [palette] выбирает цветовую схему (акцент, фон, надписи).
 @Composable
 fun BusSeatsTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     amoled: Boolean = false,
+    palette: AccentPalette = AccentPalette.Blue,
     content: @Composable () -> Unit,
 ) {
     val isDark = amoled || darkTheme
-    val colors = when {
-        amoled -> AppColors.Amoled
-        darkTheme -> AppColors.Dark
-        else -> AppColors.Light
-    }
+    val colors = palette.colors(darkTheme = darkTheme, amoled = amoled)
     val materialColors = if (isDark) {
         darkColorScheme(
             primary = colors.primary,

@@ -36,13 +36,26 @@ struct SearchView: View {
         #endif
     }
 
+    /// Показывать ли подсказку-онбординг при первом запуске (в сценариях скриншотов — нет).
+    private var showsOnboarding: Bool {
+        #if DEBUG
+        if ScreenshotScenario.current != nil { return false }
+        #endif
+        return !prefs.hasSeenOnboarding
+    }
+
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: AppMetrics.sectionSpacing) {
+                    if showsOnboarding {
+                        onboardingCard
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
                     searchControls
                     resultsArea
                 }
+                .animation(.easeInOut(duration: 0.22), value: showsOnboarding)
                 .padding(.horizontal, AppMetrics.screenPadding)
                 .padding(.top, 8)
                 .padding(.bottom, 32)
@@ -58,6 +71,7 @@ struct SearchView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         isSearchFieldFocused = false
+                        prefs.completeOnboarding()
                         showSettings = true
                     } label: {
                         Image(systemName: "gearshape")
@@ -73,15 +87,66 @@ struct SearchView: View {
             .navigationDestination(for: Bus.self) { bus in
                 SeatMapView(bus: bus)
             }
-            .onChange(of: query) { _, _ in
-                resetSearchState()
-            }
         }
         .tint(colors.primary)
         .background(colors.background.ignoresSafeArea())
         .sheet(isPresented: $showSettings) {
             SettingsView(store: store, prefs: prefs)
         }
+    }
+
+    // MARK: Подсказка при первом запуске
+
+    /// Карточка-онбординг: объясняет, как добавить свой автобус через шестерёнку.
+    private var onboardingCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(colors.primary.opacity(0.12))
+                        .frame(width: 44, height: 44)
+                    Image(systemName: "gearshape.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(colors.primary)
+                }
+                .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Как добавить свой автобус?")
+                        .font(AppTypography.titleMedium)
+                        .foregroundStyle(colors.onBackground)
+
+                    Text("1. Нажмите на шестерёнку в правом верхнем углу.\n2. Выберите «Добавить автобус».\n3. Введите марку и/или номер — откроется схема мест, где можно ввести номера мест.")
+                        .font(AppTypography.bodyMedium)
+                        .foregroundStyle(colors.onSurfaceVariant)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            Button {
+                isSearchFieldFocused = false
+                prefs.completeOnboarding()
+            } label: {
+                Text("Понятно")
+                    .font(AppTypography.labelLarge)
+                    .foregroundStyle(colors.primary)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(
+                        RoundedRectangle(cornerRadius: AppMetrics.buttonCornerRadius, style: .continuous)
+                            .fill(colors.primary.opacity(0.12))
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: AppMetrics.buttonCornerRadius, style: .continuous))
+            }
+            .buttonStyle(PressableButtonStyle())
+            .accessibilityLabel("Скрыть подсказку")
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: AppMetrics.cardCornerRadius, style: .continuous)
+                .fill(colors.surface)
+        )
+        .shadow(color: colors.cardShadow, radius: 8, x: 0, y: 2)
     }
 
     // MARK: Форма поиска
@@ -149,7 +214,7 @@ struct SearchView: View {
 
             TextField(
                 mode.placeholder,
-                text: $query,
+                text: queryBinding,
                 prompt: Text(mode.placeholder).foregroundStyle(colors.onSurfaceVariant)
             )
             .font(AppTypography.bodyLarge)
@@ -198,6 +263,18 @@ struct SearchView: View {
         return .clear
     }
 
+    /// Привязка текста поиска: ручной ввод сразу сбрасывает прошлые результаты,
+    /// а программная подстановка недавнего запроса — нет.
+    private var queryBinding: Binding<String> {
+        Binding(
+            get: { query },
+            set: { newValue in
+                query = newValue
+                resetSearchState()
+            }
+        )
+    }
+
     private var findButton: some View {
         Button {
             performSearch()
@@ -222,12 +299,129 @@ struct SearchView: View {
         if let loadError = store.loadError {
             loadErrorState(message: loadError)
         } else if !didSearch {
-            initialState
+            recentOrWelcomeState
         } else if results.isEmpty {
             notFoundState
         } else {
             resultsList
         }
+    }
+
+    /// Под полем поиска: недавние запросы и недавние автобусы, либо приветственный экран.
+    @ViewBuilder
+    private var recentOrWelcomeState: some View {
+        let recentBuses = prefs.recentBusIds.compactMap { id in
+            store.buses.first { $0.id == id }
+        }
+
+        if prefs.recentQueries.isEmpty && recentBuses.isEmpty {
+            initialState
+        } else {
+            VStack(alignment: .leading, spacing: AppMetrics.sectionSpacing) {
+                if !prefs.recentQueries.isEmpty {
+                    recentQueriesSection
+                }
+                if !recentBuses.isEmpty {
+                    recentBusesSection(buses: recentBuses)
+                }
+            }
+        }
+    }
+
+    /// Недавние запросы: чипсы, нажатие повторяет поиск в нужном режиме.
+    private var recentQueriesSection: some View {
+        VStack(alignment: .leading, spacing: AppMetrics.itemSpacing) {
+            HStack(alignment: .center, spacing: 8) {
+                Text("Недавние запросы")
+                    .font(AppTypography.titleMedium)
+                    .foregroundStyle(colors.onBackground)
+
+                Spacer(minLength: 8)
+
+                clearHistoryButton(title: "Очистить", label: "Очистить историю поиска") {
+                    prefs.clearRecentQueries()
+                }
+            }
+
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 120), spacing: 8, alignment: .leading)],
+                alignment: .leading,
+                spacing: 8
+            ) {
+                ForEach(prefs.recentQueries) { item in
+                    Button {
+                        applyRecent(item)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: item.mode == .number ? "number" : "textformat")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(item.query)
+                                .font(AppTypography.labelLarge)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        .foregroundStyle(colors.primary)
+                        .padding(.horizontal, 12)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(colors.primary.opacity(0.10))
+                        )
+                        .contentShape(Capsule(style: .continuous))
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .accessibilityLabel("\(item.mode.title): \(item.query)")
+                    .accessibilityHint("Повторить поиск")
+                }
+            }
+        }
+    }
+
+    /// Недавние автобусы: карточки, нажатие сразу открывает схему мест.
+    private func recentBusesSection(buses: [Bus]) -> some View {
+        VStack(alignment: .leading, spacing: AppMetrics.itemSpacing) {
+            HStack(alignment: .center, spacing: 8) {
+                Text("Недавние автобусы")
+                    .font(AppTypography.titleMedium)
+                    .foregroundStyle(colors.onBackground)
+
+                Spacer(minLength: 8)
+
+                clearHistoryButton(title: "Очистить", label: "Очистить недавние автобусы") {
+                    prefs.clearRecentBuses()
+                }
+            }
+
+            LazyVStack(spacing: AppMetrics.itemSpacing) {
+                ForEach(buses) { bus in
+                    Button {
+                        open(bus)
+                    } label: {
+                        BusResultCard(bus: bus)
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .accessibilityLabel(bus.title)
+                    .accessibilityHint("Открыть схему мест")
+                }
+            }
+        }
+    }
+
+    private func clearHistoryButton(
+        title: String,
+        label: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(AppTypography.labelLarge)
+                .foregroundStyle(colors.primary)
+                .padding(.horizontal, 8)
+                .frame(minHeight: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 
     private var initialState: some View {
@@ -398,14 +592,30 @@ struct SearchView: View {
         didSearch = true
         isSearchFieldFocused = false
 
+        if !matches.isEmpty {
+            prefs.addRecentQuery(mode: mode, query: trimmedQuery)
+        }
+
         if matches.count == 1, let bus = matches.first {
-            path.append(bus)
+            open(bus)
         }
     }
 
     private func open(_ bus: Bus) {
         isSearchFieldFocused = false
+        prefs.addRecentBus(id: bus.id)
         path.append(bus)
+    }
+
+    /// Подставляет недавний запрос, переключает режим и сразу выполняет поиск.
+    private func applyRecent(_ item: RecentQuery) {
+        isSearchFieldFocused = false
+        mode = item.mode
+        query = item.query
+        results = []
+        didSearch = false
+        validationMessage = nil
+        performSearch()
     }
 
     private func selectMode(_ newMode: SearchMode) {
@@ -436,7 +646,7 @@ struct SearchView: View {
 
 // MARK: - Режим поиска
 
-enum SearchMode: String, CaseIterable, Identifiable {
+enum SearchMode: String, CaseIterable, Identifiable, Codable {
     case number
     case marka
 

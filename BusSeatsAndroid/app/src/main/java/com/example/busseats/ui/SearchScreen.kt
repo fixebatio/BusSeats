@@ -10,6 +10,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -67,11 +69,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.busseats.AppMetrics
+import com.example.busseats.AppPreferences
 import com.example.busseats.AppTypography
 import com.example.busseats.BusIconBadge
 import com.example.busseats.LocalAppColors
 import com.example.busseats.PrimaryButton
 import com.example.busseats.R
+import com.example.busseats.RecentQuery
 import com.example.busseats.SearchState
 import com.example.busseats.TonalButton
 import com.example.busseats.data.BusStore
@@ -81,12 +85,15 @@ import com.example.busseats.pressable
 
 // MARK: - Экран поиска
 
-/// Экран «Найти автобус»: сегменты режима, поле поиска, кнопка «Найти» и область результатов.
-@OptIn(ExperimentalComposeUiApi::class)
+/// Экран «Найти автобус»: сегменты режима, поле поиска, кнопка «Найти»,
+/// подсказка-онбординг при первом запуске, недавние запросы/автобусы и результаты.
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
     store: BusStore,
+    prefs: AppPreferences,
     state: SearchState,
+    showOnboarding: Boolean,
     onOpenBus: (Bus) -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
@@ -140,10 +147,21 @@ fun SearchScreen(
         focusManager.clearFocus()
         keyboard?.hide()
 
+        if (state.resultIds.isNotEmpty()) {
+            prefs.addRecentQuery(mode = state.mode, query = state.query.trim())
+        }
+
         if (singleMatch != null) {
             isSearchFieldFocused = false
             onOpenBus(singleMatch)
         }
+    }
+
+    // Подставляет недавний запрос, переключает режим и сразу выполняет поиск.
+    fun applyRecentQuery(item: RecentQuery) {
+        isSearchFieldFocused = false
+        state.applyQuery(item.mode, item.query)
+        performSearch()
     }
 
     Column(
@@ -172,7 +190,10 @@ fun SearchScreen(
             )
 
             IconButton(
-                onClick = onOpenSettings,
+                onClick = {
+                    prefs.completeOnboarding()
+                    onOpenSettings()
+                },
                 modifier = Modifier.size(48.dp),
             ) {
                 Icon(
@@ -182,6 +203,10 @@ fun SearchScreen(
                     modifier = Modifier.size(24.dp),
                 )
             }
+        }
+
+        if (showOnboarding) {
+            OnboardingCard(onDismiss = { prefs.completeOnboarding() })
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(AppMetrics.itemSpacing)) {
@@ -216,10 +241,85 @@ fun SearchScreen(
 
         ResultsArea(
             store = store,
+            prefs = prefs,
             state = state,
             results = results,
             onOpenBus = onOpenBus,
+            onApplyRecentQuery = { item -> applyRecentQuery(item) },
             onRetryLoad = { store.load() },
+        )
+    }
+}
+
+// MARK: - Подсказка при первом запуске
+
+/**
+ * Карточка-онбординг первого запуска: объясняет, как добавить свой автобус
+ * через шестерёнку в правом верхнем углу. Скрывается по кнопке «Понятно»
+ * или после нажатия на шестерёнку и больше не показывается.
+ */
+@Composable
+private fun OnboardingCard(
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalAppColors.current
+    val shape = RoundedCornerShape(AppMetrics.cardCornerRadius)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .shadow(
+                elevation = AppMetrics.cardElevation,
+                shape = shape,
+                clip = false,
+                ambientColor = colors.cardShadow,
+                spotColor = colors.cardShadow,
+            )
+            .clip(shape)
+            .background(colors.surface)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(colors.primary.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_settings),
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "Как добавить свой автобус?",
+                    style = AppTypography.titleMedium,
+                    color = colors.onBackground,
+                )
+                Text(
+                    text = "1. Нажмите на шестерёнку в правом верхнем углу.\n" +
+                        "2. Выберите «Добавить автобус».\n" +
+                        "3. Введите марку и/или номер — откроется схема мест, где можно ввести номера мест.",
+                    style = AppTypography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+        }
+
+        TonalButton(
+            text = "Понятно",
+            onClick = onDismiss,
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 }
@@ -408,19 +508,205 @@ private fun SearchFieldWithValidation(
 @Composable
 private fun ResultsArea(
     store: BusStore,
+    prefs: AppPreferences,
     state: SearchState,
     results: List<Bus>,
     onOpenBus: (Bus) -> Unit,
+    onApplyRecentQuery: (RecentQuery) -> Unit,
     onRetryLoad: () -> Unit,
 ) {
     val loadError = store.loadError
 
     when {
         loadError != null -> LoadErrorState(message = loadError, onRetry = onRetryLoad)
-        !state.didSearch -> InitialState(mode = state.mode)
+        !state.didSearch -> RecentOrWelcome(
+            store = store,
+            prefs = prefs,
+            mode = state.mode,
+            onOpenBus = onOpenBus,
+            onApplyRecentQuery = onApplyRecentQuery,
+        )
         results.isEmpty() -> NotFoundState()
         else -> ResultsList(results = results, onOpenBus = onOpenBus)
     }
+}
+
+/// Под полем поиска до первого поиска: недавние запросы и недавние автобусы,
+/// а если истории ещё нет — приветственный экран.
+@Composable
+private fun RecentOrWelcome(
+    store: BusStore,
+    prefs: AppPreferences,
+    mode: SearchMode,
+    onOpenBus: (Bus) -> Unit,
+    onApplyRecentQuery: (RecentQuery) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val recentBuses = remember(prefs.recentBusIds, store.buses) {
+        prefs.recentBusIds.mapNotNull { id -> store.buses.firstOrNull { it.id == id } }
+    }
+
+    if (prefs.recentQueries.isEmpty() && recentBuses.isEmpty()) {
+        InitialState(mode = mode, modifier = modifier)
+        return
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(AppMetrics.sectionSpacing),
+    ) {
+        if (prefs.recentQueries.isNotEmpty()) {
+            RecentQueriesSection(
+                queries = prefs.recentQueries,
+                onApply = onApplyRecentQuery,
+                onClear = { prefs.clearRecentQueries() },
+            )
+        }
+        if (recentBuses.isNotEmpty()) {
+            RecentBusesSection(
+                buses = recentBuses,
+                onOpenBus = onOpenBus,
+                onClear = { prefs.clearRecentBuses() },
+            )
+        }
+    }
+}
+
+/// Недавние запросы: чипсы, нажатие повторяет поиск в нужном режиме.
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RecentQueriesSection(
+    queries: List<RecentQuery>,
+    onApply: (RecentQuery) -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalAppColors.current
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(AppMetrics.itemSpacing),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Недавние запросы",
+                style = AppTypography.titleMedium,
+                color = colors.onBackground,
+                modifier = Modifier.weight(1f),
+            )
+            ClearHistoryButton(
+                text = "Очистить",
+                contentDescription = "Очистить историю поиска",
+                onClick = onClear,
+            )
+        }
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            queries.forEach { item ->
+                key(item.mode.name + "|" + item.query) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(colors.primary.copy(alpha = 0.10f))
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "Повторить поиск ${item.query}",
+                                onClick = { onApply(item) },
+                            )
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(
+                                if (item.mode == SearchMode.Number) {
+                                    R.drawable.ic_search
+                                } else {
+                                    R.drawable.ic_bus
+                                }
+                            ),
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = item.query,
+                            style = AppTypography.labelLarge,
+                            color = colors.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Недавние автобусы: карточки, нажатие сразу открывает схему мест.
+@Composable
+private fun RecentBusesSection(
+    buses: List<Bus>,
+    onOpenBus: (Bus) -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalAppColors.current
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(AppMetrics.itemSpacing),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Недавние автобусы",
+                style = AppTypography.titleMedium,
+                color = colors.onBackground,
+                modifier = Modifier.weight(1f),
+            )
+            ClearHistoryButton(
+                text = "Очистить",
+                contentDescription = "Очистить недавние автобусы",
+                onClick = onClear,
+            )
+        }
+
+        buses.forEach { bus ->
+            key(bus.id) {
+                BusResultCard(bus = bus, onClick = { onOpenBus(bus) })
+            }
+        }
+    }
+}
+
+/// Текстовая кнопка «Очистить» для заголовков истории.
+@Composable
+private fun ClearHistoryButton(
+    text: String,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    val colors = LocalAppColors.current
+
+    Text(
+        text = text,
+        style = AppTypography.labelLarge,
+        color = colors.primary,
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClickLabel = contentDescription, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+    )
 }
 
 /// Стартовое состояние до первого поиска.

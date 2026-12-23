@@ -137,8 +137,13 @@ fun BusSeatsApp(
         else -> {
             SearchScreen(
                 store = store,
+                prefs = prefs,
                 state = searchState,
-                onOpenBus = { bus -> selectedBusId = bus.id },
+                showOnboarding = scenario == null && !prefs.hasSeenOnboarding,
+                onOpenBus = { bus ->
+                    prefs.addRecentBus(bus.id)
+                    selectedBusId = bus.id
+                },
                 onOpenSettings = { settingsOpen = true },
                 modifier = modifier,
             )

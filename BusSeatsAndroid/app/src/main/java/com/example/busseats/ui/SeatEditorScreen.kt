@@ -1,5 +1,6 @@
 package com.example.busseats.ui
 
+import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -48,6 +49,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -104,6 +106,7 @@ fun SeatEditorScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAppColors.current
+    val view = LocalView.current
 
     var grid by rememberSaveable(stateSaver = GridSaver) {
         mutableStateOf(target.initialSeats.toEditorGrid())
@@ -121,9 +124,16 @@ fun SeatEditorScreen(
     var dialogCell by remember { mutableStateOf<Pair<Int, Int>?>(null) }
 
     /// Записывает в клетку новое значение (номер места или null — проход).
+    /// При изменении места даёт лёгкий виброотклик.
     fun setCell(rowIndex: Int, columnIndex: Int, value: String?) {
+        val previous = grid.getOrNull(rowIndex)?.getOrNull(columnIndex)
+        if (previous == value) {
+            validationMessage = null
+            return
+        }
         grid = grid.withCell(rowIndex, columnIndex, value)
         validationMessage = null
+        view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
     }
 
     Scaffold(

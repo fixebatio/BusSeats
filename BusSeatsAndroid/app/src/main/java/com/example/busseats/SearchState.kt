@@ -50,6 +50,15 @@ class SearchState(
         validationMessage = null
     }
 
+    /// Подставляет недавний запрос: выбранный режим и текст, сбрасывая прошлые результаты.
+    fun applyQuery(newMode: SearchMode, newQuery: String) {
+        mode = newMode
+        query = newQuery
+        resultIds = emptyList()
+        didSearch = false
+        validationMessage = null
+    }
+
     /// Очищает поле запроса и результаты поиска.
     fun clearQuery() {
         query = ""

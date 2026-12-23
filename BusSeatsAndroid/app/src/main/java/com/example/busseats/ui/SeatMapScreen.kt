@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,22 +33,35 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.busseats.AppMetrics
 import com.example.busseats.AppTypography
 import com.example.busseats.BusIconBadge
 import com.example.busseats.LocalAppColors
+import com.example.busseats.PrimaryButton
 import com.example.busseats.R
 import com.example.busseats.model.Bus
 
@@ -124,6 +138,8 @@ private fun PopulatedSeatMap(
 ) {
     val colors = LocalAppColors.current
     val view = LocalView.current
+    // Номер места, для которого открыто крупное всплывающее окно.
+    var selectedSeat by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = modifier.padding(top = 8.dp),
@@ -164,25 +180,43 @@ private fun PopulatedSeatMap(
             }
         }
 
-        // Большая карточка с прокручиваемой сеткой мест.
+        // Большая карточка с прокручиваемой схемой мест.
         SeatBoard(
             seats = bus.seats,
-            onSeatClick = { view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK) },
+            onSeatClick = { seat ->
+                view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                selectedSeat = seat
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .padding(horizontal = AppMetrics.screenPadding),
+        )
+
+        SeatLegend(
+            modifier = Modifier
+                .fillMaxWidth()
                 .padding(horizontal = AppMetrics.screenPadding)
                 .padding(bottom = 16.dp),
         )
     }
+
+    val shownSeat = selectedSeat
+    if (shownSeat != null) {
+        SeatPopup(
+            seat = shownSeat,
+            onDismiss = { selectedSeat = null },
+        )
+    }
 }
 
-/// Карточка схемы: сетка мест прокручивается по горизонтали и вертикали,
-/// а если помещается целиком — центрируется.
+/// Карточка схемы: стрелка «Перед автобуса», обозначения водителя и двери,
+/// сетка мест. Схема прокручивается по горизонтали и вертикали, а если
+/// помещается целиком — центрируется.
 @Composable
 private fun SeatBoard(
     seats: List<List<String>>,
-    onSeatClick: () -> Unit,
+    onSeatClick: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAppColors.current
@@ -202,6 +236,10 @@ private fun SeatBoard(
     ) {
         val viewportWidth = maxWidth
         val viewportHeight = maxHeight
+        val columnCount = seats.maxOfOrNull { it.size } ?: 0
+        val gridWidth = AppMetrics.seatSize * columnCount +
+            AppMetrics.seatSpacing * maxOf(columnCount - 1, 0)
+        val interiorWidth = maxOf(gridWidth, viewportWidth - 32.dp)
         val horizontalScrollState = rememberScrollState()
         val verticalScrollState = rememberScrollState()
 
@@ -219,10 +257,25 @@ private fun SeatBoard(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
             ) {
-                seats.forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(AppMetrics.seatSpacing)) {
-                        row.forEach { seat ->
-                            SeatCell(seat = seat, onClick = onSeatClick)
+                FrontIndicator()
+
+                Row(
+                    modifier = Modifier.width(interiorWidth),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    MarkerBadge(icon = R.drawable.ic_driver, title = "Водитель")
+                    MarkerBadge(icon = R.drawable.ic_door, title = "Дверь")
+                }
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(AppMetrics.seatSpacing),
+                ) {
+                    seats.forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(AppMetrics.seatSpacing)) {
+                            row.forEach { seat ->
+                                SeatCell(seat = seat, onClick = onSeatClick)
+                            }
                         }
                     }
                 }
@@ -231,11 +284,174 @@ private fun SeatBoard(
     }
 }
 
+/// Стрелка «Перед автобуса» сверху схемы.
+@Composable
+private fun FrontIndicator() {
+    val colors = LocalAppColors.current
+
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(colors.primary.copy(alpha = 0.12f))
+            .padding(horizontal = 14.dp, vertical = 7.dp)
+            .semantics(mergeDescendants = true) { contentDescription = "Перед автобуса" },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_arrow_up),
+            contentDescription = null,
+            tint = colors.primary,
+            modifier = Modifier.size(14.dp),
+        )
+        Text(
+            text = "Перед автобуса",
+            style = AppTypography.labelLarge,
+            color = colors.primary,
+        )
+    }
+}
+
+/// Обозначение водителя или двери на схеме.
+@Composable
+private fun MarkerBadge(
+    icon: Int,
+    title: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalAppColors.current
+
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.surfaceContainer)
+            .padding(horizontal = 12.dp, vertical = 7.dp)
+            .semantics(mergeDescendants = true) { contentDescription = title },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            painter = painterResource(icon),
+            contentDescription = null,
+            tint = colors.onSurfaceVariant,
+            modifier = Modifier.size(15.dp),
+        )
+        Text(
+            text = title,
+            style = AppTypography.labelLarge,
+            color = colors.onSurfaceVariant,
+        )
+    }
+}
+
+/// Легенда схемы: залитая клетка — место, пунктирная — проход.
+@Composable
+private fun SeatLegend(modifier: Modifier = Modifier) {
+    val colors = LocalAppColors.current
+
+    Row(
+        modifier = modifier.semantics(mergeDescendants = true) {
+            contentDescription = "Обозначения: залитая клетка — место, пунктирная клетка — проход"
+        },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(colors.surfaceContainer),
+            )
+            Text(
+                text = "Место",
+                style = AppTypography.bodyMedium,
+                color = colors.onSurfaceVariant,
+            )
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val outlineColor = colors.onSurfaceVariant.copy(alpha = 0.45f)
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .drawBehind {
+                        drawRoundRect(
+                            color = outlineColor,
+                            cornerRadius = CornerRadius(6.dp.toPx()),
+                            style = Stroke(
+                                width = 1.5.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 3f)),
+                            ),
+                        )
+                    },
+            )
+            Text(
+                text = "Проход",
+                style = AppTypography.bodyMedium,
+                color = colors.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/// Крупное всплывающее окно с номером места (открывается по нажатию на место).
+@Composable
+private fun SeatPopup(
+    seat: String,
+    onDismiss: () -> Unit,
+) {
+    val colors = LocalAppColors.current
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(horizontal = 28.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(28.dp))
+                .background(colors.surface)
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Место",
+                style = AppTypography.bodyLarge,
+                color = colors.onSurfaceVariant,
+            )
+            Text(
+                text = seat,
+                fontSize = 56.sp,
+                lineHeight = 64.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onBackground,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            PrimaryButton(
+                text = "Закрыть",
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
 /// Одно место 44×44 dp или прозрачная пустышка-разделитель.
 @Composable
 private fun SeatCell(
     seat: String,
-    onClick: () -> Unit,
+    onClick: (String) -> Unit,
 ) {
     val label = seat.trim()
 
@@ -274,7 +490,8 @@ private fun SeatCell(
                 interactionSource = interactionSource,
                 indication = null,
                 role = Role.Button,
-                onClick = onClick,
+                onClickLabel = "Показать номер места крупно",
+                onClick = { onClick(label) },
             ),
         contentAlignment = Alignment.Center,
     ) {
