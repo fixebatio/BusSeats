@@ -8,45 +8,21 @@ struct SeatMapView: View {
 
     @Environment(\.appColors) private var colors
     @State private var feedbackTrigger = 0
-    /// Номер места, для которого открыто крупное всплывающее окно.
-    @State private var selectedSeat: String?
 
     private var hasSeats: Bool {
         bus.seatCount > 0
     }
 
-    /// Ширина сетки мест: количество мест в самом широком ряду.
-    private var gridWidth: CGFloat {
-        let columnCount = bus.seats.map { $0.count }.max() ?? 0
-        return CGFloat(columnCount) * AppMetrics.seatSize
-            + CGFloat(max(columnCount - 1, 0)) * AppMetrics.seatSpacing
-    }
-
     var body: some View {
-        ZStack {
-            Group {
-                if hasSeats {
-                    populatedContent
-                } else {
-                    emptyContent
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(colors.background.ignoresSafeArea())
-
-            if let seat = selectedSeat {
-                Color.black.opacity(0.45)
-                    .ignoresSafeArea()
-                    .onTapGesture { selectedSeat = nil }
-                    .transition(.opacity)
-                    .accessibilityHidden(true)
-
-                seatPopup(seat)
-                    .transition(.scale(scale: 0.9).combined(with: .opacity))
-                    .zIndex(1)
+        Group {
+            if hasSeats {
+                populatedContent
+            } else {
+                emptyContent
             }
         }
-        .animation(.easeOut(duration: 0.18), value: selectedSeat)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(colors.background.ignoresSafeArea())
         .navigationTitle("Схема мест")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(colors.background, for: .navigationBar)
@@ -59,13 +35,7 @@ struct SeatMapView: View {
     private var populatedContent: some View {
         VStack(alignment: .leading, spacing: 16) {
             busHeader
-
             seatBoard
-                .padding(.horizontal, AppMetrics.screenPadding)
-
-            legend
-                .padding(.horizontal, AppMetrics.screenPadding)
-                .padding(.bottom, 16)
         }
         .padding(.top, 8)
     }
@@ -99,27 +69,15 @@ struct SeatMapView: View {
         .padding(.horizontal, AppMetrics.screenPadding)
     }
 
-    /// Большая карточка с прокручиваемой схемой: «перед автобуса», водитель и дверь,
-    /// сетка мест. Если схема помещается — центрируется, иначе прокручивается.
+    /// Большая карточка с прокручиваемой сеткой мест.
     private var seatBoard: some View {
         GeometryReader { proxy in
             ScrollView([.horizontal, .vertical], showsIndicators: false) {
                 VStack(spacing: 12) {
-                    frontIndicator
-
-                    HStack(spacing: 8) {
-                        markerBadge(icon: "steeringwheel", title: "Водитель")
-                        Spacer(minLength: 8)
-                        markerBadge(icon: "door.left.hand.open", title: "Дверь")
-                    }
-                    .frame(width: max(gridWidth, max(proxy.size.width - 32, 0)))
-
-                    VStack(spacing: AppMetrics.seatSpacing) {
-                        ForEach(Array(bus.seats.enumerated()), id: \.offset) { _, row in
-                            HStack(spacing: AppMetrics.seatSpacing) {
-                                ForEach(Array(row.enumerated()), id: \.offset) { _, seat in
-                                    seatCell(seat)
-                                }
+                    ForEach(Array(bus.seats.enumerated()), id: \.offset) { _, row in
+                        HStack(spacing: AppMetrics.seatSpacing) {
+                            ForEach(Array(row.enumerated()), id: \.offset) { _, seat in
+                                seatCell(seat)
                             }
                         }
                     }
@@ -141,78 +99,8 @@ struct SeatMapView: View {
                 .fill(colors.surface)
         )
         .shadow(color: colors.cardShadow, radius: 8, x: 0, y: 2)
-    }
-
-    /// Стрелка «Перед автобуса» сверху схемы.
-    private var frontIndicator: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "arrow.up")
-                .font(.system(size: 13, weight: .bold))
-            Text("Перед автобуса")
-                .font(AppTypography.labelLarge)
-        }
-        .foregroundStyle(colors.primary)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-        .background(
-            Capsule(style: .continuous)
-                .fill(colors.primary.opacity(0.12))
-        )
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Перед автобуса")
-    }
-
-    /// Обозначение водителя или двери на схеме.
-    private func markerBadge(icon: String, title: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 13, weight: .semibold))
-            Text(title)
-                .font(AppTypography.labelLarge)
-        }
-        .foregroundStyle(colors.onSurfaceVariant)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(colors.surfaceContainer)
-        )
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(title)
-    }
-
-    /// Легенда: залитая клетка — место, пунктирная — проход.
-    private var legend: some View {
-        HStack(spacing: 16) {
-            legendItem(title: "Место") {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(colors.surfaceContainer)
-                    .frame(width: 20, height: 20)
-            }
-            legendItem(title: "Проход") {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(
-                        colors.onSurfaceVariant.opacity(0.45),
-                        style: StrokeStyle(lineWidth: 1.5, dash: [3, 2])
-                    )
-                    .frame(width: 20, height: 20)
-            }
-            Spacer(minLength: 0)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Обозначения: залитая клетка — место, пунктирная клетка — проход")
-    }
-
-    private func legendItem<Symbol: View>(
-        title: String,
-        @ViewBuilder symbol: () -> Symbol
-    ) -> some View {
-        HStack(spacing: 8) {
-            symbol()
-            Text(title)
-                .font(AppTypography.bodyMedium)
-                .foregroundStyle(colors.onSurfaceVariant)
-        }
+        .padding(.horizontal, AppMetrics.screenPadding)
+        .padding(.bottom, 16)
     }
 
     /// Одно место 44×44 pt или прозрачная пустышка-разделитель.
@@ -231,7 +119,6 @@ struct SeatMapView: View {
         } else {
             Button {
                 feedbackTrigger += 1
-                selectedSeat = label
             } label: {
                 Text(label)
                     .font(AppTypography.labelLarge)
@@ -249,50 +136,7 @@ struct SeatMapView: View {
             }
             .buttonStyle(SeatButtonStyle())
             .accessibilityLabel("Место \(label)")
-            .accessibilityHint("Показать номер крупно")
         }
-    }
-
-    // MARK: Всплывающее окно места
-
-    /// Крупное окно с номером места: открывается по нажатию на место на схеме.
-    private func seatPopup(_ seat: String) -> some View {
-        VStack(spacing: 12) {
-            Text("Место")
-                .font(AppTypography.bodyLarge)
-                .foregroundStyle(colors.onSurfaceVariant)
-
-            Text(seat)
-                .font(.system(size: 56, weight: .semibold))
-                .foregroundStyle(colors.onBackground)
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
-                .padding(.horizontal, 8)
-
-            Button {
-                selectedSeat = nil
-            } label: {
-                Text("Закрыть")
-                    .font(AppTypography.labelLarge)
-                    .foregroundStyle(colors.onPrimary)
-                    .frame(maxWidth: .infinity, minHeight: 48)
-                    .background(
-                        RoundedRectangle(cornerRadius: AppMetrics.buttonCornerRadius, style: .continuous)
-                            .fill(colors.primary)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: AppMetrics.buttonCornerRadius, style: .continuous))
-            }
-            .buttonStyle(PressableButtonStyle())
-            .accessibilityLabel("Закрыть окно места")
-        }
-        .padding(24)
-        .frame(maxWidth: 320)
-        .background(
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .fill(colors.surface)
-        )
-        .shadow(color: colors.cardShadow, radius: 16, x: 0, y: 6)
-        .padding(.horizontal, 24)
     }
 
     // MARK: Пустая схема
