@@ -1,9 +1,17 @@
 package com.example.busseats.ui
 
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -17,8 +25,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,18 +42,26 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.busseats.AppMetrics
 import com.example.busseats.AppTypography
 import com.example.busseats.BusIconBadge
@@ -53,7 +71,8 @@ import com.example.busseats.model.Bus
 
 // MARK: - Экран схемы мест
 
-/// Экран «Схема мест»: заголовок автобуса и прокручиваемая схема или пустое состояние.
+/// Экран «Схема мест»: компактная шапка автобуса и большая карточка со схемой
+/// или пустое состояние, если места ещё не заполнены.
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SeatMapScreen(
@@ -125,11 +144,15 @@ private fun PopulatedSeatMap(
     val colors = LocalAppColors.current
     val view = LocalView.current
 
+    // Ключ выбранного места «ряд:колонка» — переживает поворот экрана.
+    var selectedKey by rememberSaveable(bus.id) { mutableStateOf<String?>(null) }
+    val selectedLabel = seatLabelAt(bus.seats, selectedKey)
+
     Column(
         modifier = modifier.padding(top = 8.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Заголовок автобуса: «марка, номер» и количество мест.
+        // Компактная шапка: иконка автобуса, «марка, номер» и количество мест.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -164,10 +187,15 @@ private fun PopulatedSeatMap(
             }
         }
 
-        // Большая карточка с прокручиваемой сеткой мест.
+        // Большая карточка с прокручиваемой сеткой мест и плашкой выбранного места.
         SeatBoard(
             seats = bus.seats,
-            onSeatClick = { view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK) },
+            selectedKey = selectedKey,
+            selectedLabel = selectedLabel,
+            onSeatClick = { row, column, _ ->
+                selectedKey = "$row:$column"
+                view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
@@ -177,12 +205,23 @@ private fun PopulatedSeatMap(
     }
 }
 
+/// Подпись места по ключу «ряд:колонка» или null, если место пустое/не найдено.
+private fun seatLabelAt(seats: List<List<String>>, key: String?): String? {
+    val parts = key?.split(":") ?: return null
+    if (parts.size != 2) return null
+    val row = parts[0].toIntOrNull() ?: return null
+    val column = parts[1].toIntOrNull() ?: return null
+    return seats.getOrNull(row)?.getOrNull(column)?.trim()?.takeIf { it.isNotEmpty() }
+}
+
 /// Карточка схемы: сетка мест прокручивается по горизонтали и вертикали,
-/// а если помещается целиком — центрируется.
+/// а если помещается целиком — центрируется. Внизу плавно появляется плашка места.
 @Composable
 private fun SeatBoard(
     seats: List<List<String>>,
-    onSeatClick: () -> Unit,
+    selectedKey: String?,
+    selectedLabel: String?,
+    onSeatClick: (row: Int, column: Int, label: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAppColors.current
@@ -215,17 +254,55 @@ private fun SeatBoard(
             Column(
                 modifier = Modifier
                     .defaultMinSize(minWidth = viewportWidth, minHeight = viewportHeight)
-                    .padding(horizontal = 16.dp, vertical = 24.dp),
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 24.dp, bottom = 96.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
             ) {
-                seats.forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(AppMetrics.seatSpacing)) {
-                        row.forEach { seat ->
-                            SeatCell(seat = seat, onClick = onSeatClick)
+                seats.forEachIndexed { rowIndex, row ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(AppMetrics.seatSpacing),
+                    ) {
+                        // Приглушённый номер ряда слева от мест.
+                        Text(
+                            text = (rowIndex + 1).toString(),
+                            style = AppTypography.labelLarge.copy(
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.onSurfaceVariant.copy(alpha = 0.75f),
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.width(22.dp),
+                        )
+
+                        row.forEachIndexed { columnIndex, seat ->
+                            SeatCell(
+                                seat = seat,
+                                selected = selectedKey == "$rowIndex:$columnIndex",
+                                onClick = { onSeatClick(rowIndex, columnIndex, seat.trim()) },
+                            )
                         }
                     }
                 }
+            }
+        }
+
+        // Крупная плашка выбранного места внизу карточки.
+        AnimatedContent(
+            targetState = selectedLabel,
+            transitionSpec = {
+                (slideInVertically { it / 2 } + fadeIn()) togetherWith
+                    (slideOutVertically { it / 2 } + fadeOut())
+            },
+            label = "seatPlate",
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+        ) { label ->
+            if (label != null) {
+                SeatPlate(label = label)
             }
         }
     }
@@ -235,6 +312,7 @@ private fun SeatBoard(
 @Composable
 private fun SeatCell(
     seat: String,
+    selected: Boolean,
     onClick: () -> Unit,
 ) {
     val label = seat.trim()
@@ -249,14 +327,24 @@ private fun SeatCell(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.94f else 1f,
+        targetValue = if (pressed) 0.93f else 1f,
         animationSpec = tween(durationMillis = 120),
         label = "seatScale",
     )
-    val alpha by animateFloatAsState(
-        targetValue = if (pressed) 0.68f else 1f,
-        animationSpec = tween(durationMillis = 120),
-        label = "seatAlpha",
+    val background by animateColorAsState(
+        targetValue = if (selected) colors.primary else colors.primary.copy(alpha = 0.09f),
+        animationSpec = tween(durationMillis = 160),
+        label = "seatBackground",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) colors.onPrimary else colors.onBackground,
+        animationSpec = tween(durationMillis = 160),
+        label = "seatContent",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) colors.primary else colors.primary.copy(alpha = 0.32f),
+        animationSpec = tween(durationMillis = 160),
+        label = "seatBorder",
     )
     val shape = RoundedCornerShape(AppMetrics.seatCornerRadius)
 
@@ -266,25 +354,69 @@ private fun SeatCell(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                this.alpha = alpha
             }
             .clip(shape)
-            .background(colors.surfaceContainer)
+            .background(background)
+            .border(width = 1.dp, color = borderColor, shape = shape)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 role = Role.Button,
+                onClickLabel = "Выбрать место $label",
                 onClick = onClick,
-            ),
+            )
+            .semantics { this.selected = selected },
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            style = AppTypography.labelLarge,
-            color = colors.onBackground,
+            style = AppTypography.labelLarge.copy(
+                // Длинные подписи (до 6 символов, например «12АВС») чуть уменьшаем, чтобы не обрезались.
+                fontSize = if (label.length > 3) 11.sp else 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = contentColor,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Clip,
+        )
+    }
+}
+
+/// Крупная плашка выбранного места: акцентная капсула с контрастной надписью.
+@Composable
+private fun SeatPlate(
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalAppColors.current
+    val shape = CircleShape
+
+    Box(
+        modifier = modifier
+            .shadow(
+                elevation = 10.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = Color.Black.copy(alpha = 0.28f),
+                spotColor = Color.Black.copy(alpha = 0.28f),
+            )
+            .clip(shape)
+            .background(colors.primary)
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = "Место $label",
+            style = AppTypography.titleMedium.copy(
+                fontSize = 18.sp,
+                lineHeight = 24.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = colors.onPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

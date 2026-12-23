@@ -33,8 +33,8 @@ struct SeatEditorRoute: Hashable {
 
 // MARK: - Экран настроек
 
-/// Экран «Настройки»: выбор темы оформления, добавление и редактирование автобусов
-/// («Мои автобусы») и раздел «О приложении» со ссылкой на Telegram.
+/// Экран «Настройки»: выбор темы и акцента цветовым кругом, добавление и редактирование
+/// автобусов («Мои автобусы») и раздел «О приложении» со ссылкой на Telegram.
 struct SettingsView: View {
     @ObservedObject var store: BusStore
     @ObservedObject var prefs: AppPreferences
@@ -207,23 +207,10 @@ struct SettingsView: View {
                 .padding(.top, 4)
 
             SettingsCard {
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 132), spacing: 10)],
-                    alignment: .leading,
-                    spacing: 10
-                ) {
-                    ForEach(AccentPalette.allCases) { palette in
-                        PaletteOptionButton(
-                            palette: palette,
-                            isSelected: prefs.palette == palette,
-                            onSelect: { prefs.palette = palette }
-                        )
-                    }
-                }
-                .padding(12)
+                AccentColorWheelCard(hue: $prefs.accentHue)
             }
 
-            Text("Меняет основной цвет, фон, карточки и цвет надписей. Выбор сохраняется на телефоне.")
+            Text("Проведите пальцем по кругу и выберите любой акцент. Вместе с ним подстраиваются фон, карточки и цвет надписей. Выбор сохраняется на телефоне.")
                 .font(AppTypography.bodyMedium)
                 .foregroundStyle(colors.onSurfaceVariant)
                 .fixedSize(horizontal: false, vertical: true)
@@ -447,70 +434,162 @@ private struct ThemeOptionRow: View {
     }
 }
 
-// MARK: - Кнопка выбора цветовой схемы
+// MARK: - Выбор акцента цветовым кругом
 
-/// Кнопка выбора цветовой схемы: миниатюра палитры, название и галочка у выбранной.
-private struct PaletteOptionButton: View {
-    let palette: AccentPalette
-    let isSelected: Bool
-    let onSelect: () -> Void
+/// Карточка выбора акцента: цветовое кольцо, по которому можно провести пальцем,
+/// и живое превью получившейся палитры. Оттенок сохраняется сразу при движении.
+private struct AccentColorWheelCard: View {
+    @Binding var hue: Double
 
     @Environment(\.appColors) private var colors
 
-    var body: some View {
-        let preview = palette.preview(for: colors.scheme)
+    private let wheelSize: CGFloat = 236
+    private let ringWidth: CGFloat = 30
+    private let markerSize: CGFloat = 36
 
-        Button(action: onSelect) {
-            HStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(preview.background)
-                        .frame(width: 34, height: 34)
-                    Circle()
-                        .fill(preview.accent)
-                        .frame(width: 18, height: 18)
-                    Circle()
-                        .fill(preview.text)
-                        .frame(width: 6, height: 6)
-                        .offset(x: 9, y: -9)
+    var body: some View {
+        let accent = AccentColor(hue: hue)
+
+        VStack(spacing: 16) {
+            colorWheel(accent: accent)
+                .frame(width: wheelSize, height: wheelSize)
+                .accessibilityElement()
+                .accessibilityLabel("Цветовой круг")
+                .accessibilityValue(accent.title)
+                .accessibilityAdjustableAction { direction in
+                    switch direction {
+                    case .increment:
+                        hue = AccentColor.normalized(hue + 10)
+                    case .decrement:
+                        hue = AccentColor.normalized(hue - 10)
+                    @unknown default:
+                        break
+                    }
                 }
+
+            palettePreview(accent: accent)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 20)
+        .frame(maxWidth: .infinity)
+    }
+
+    /// Кольцо из цветных сегментов (красный сверху, дальше по часовой стрелке) и маркер оттенка.
+    private func colorWheel(accent: AccentColor) -> some View {
+        GeometryReader { proxy in
+            let size = min(proxy.size.width, proxy.size.height)
+            let center = CGPoint(x: size / 2, y: size / 2)
+            let radius = (size - ringWidth) / 2
+            let markerAngle = Angle.degrees(accent.hue - 90).radians
+            let markerPoint = CGPoint(
+                x: center.x + radius * CGFloat(cos(markerAngle)),
+                y: center.y + radius * CGFloat(sin(markerAngle))
+            )
+
+            ZStack {
+                Canvas { context, _ in
+                    let segments = 180
+                    let step = 360.0 / Double(segments)
+                    for index in 0..<segments {
+                        let segmentHue = Double(index) * step
+                        var path = Path()
+                        path.addArc(
+                            center: center,
+                            radius: radius,
+                            startAngle: .degrees(segmentHue - 90 - 0.8),
+                            endAngle: .degrees(segmentHue - 90 + step + 0.8),
+                            clockwise: false
+                        )
+                        context.stroke(
+                            path,
+                            with: .color(Color(hue: segmentHue / 360, saturation: 0.82, brightness: 0.95)),
+                            style: StrokeStyle(lineWidth: ringWidth, lineCap: .butt)
+                        )
+                    }
+                }
+                .frame(width: size, height: size)
+
+                ZStack {
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: markerSize, height: markerSize)
+                        .shadow(color: Color.black.opacity(0.28), radius: 4, x: 0, y: 2)
+                    Circle()
+                        .fill(accent.wheelColor)
+                        .frame(width: markerSize - 12, height: markerSize - 12)
+                }
+                .position(markerPoint)
+            }
+            .frame(width: size, height: size)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        updateHue(at: value.location, center: center)
+                    }
+            )
+        }
+        .frame(width: wheelSize, height: wheelSize)
+    }
+
+    /// Переводит точку касания в оттенок: 0° — сверху, дальше по часовой стрелке.
+    private func updateHue(at point: CGPoint, center: CGPoint) {
+        let dx = point.x - center.x
+        let dy = point.y - center.y
+        guard dx * dx + dy * dy > 100 else { return }
+        let degrees = atan2(dy, dx) * 180 / .pi
+        hue = AccentColor.normalized(degrees + 90)
+    }
+
+    /// Живое превью палитры: мини-макет экрана, название оттенка и HEX основного цвета.
+    private func palettePreview(accent: AccentColor) -> some View {
+        let sample = AppColors(scheme: colors.scheme, isAmoled: colors.isAmoled, hue: accent.hue)
+
+        return HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(sample.background)
+                    .frame(width: 56, height: 44)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(sample.surface)
+                    .frame(width: 36, height: 28)
+                Circle()
+                    .fill(sample.primary)
+                    .frame(width: 14, height: 14)
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(colors.onSurfaceVariant.opacity(0.22), lineWidth: 1)
+                    .frame(width: 56, height: 44)
+            )
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Акцент: \(accent.title)")
+                    .font(AppTypography.titleMedium)
+                    .foregroundStyle(colors.onBackground)
+                Text("Оттенок \(Int(accent.hue.rounded()))° · \(sample.primaryHex)")
+                    .font(AppTypography.bodyMedium)
+                    .foregroundStyle(colors.onSurfaceVariant)
+                    .monospacedDigit()
+            }
+
+            Spacer(minLength: 0)
+
+            Circle()
+                .fill(sample.primary)
+                .frame(width: 28, height: 28)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    Circle()
                         .strokeBorder(colors.onSurfaceVariant.opacity(0.2), lineWidth: 1)
                 )
-
-                Text(palette.title)
-                    .font(AppTypography.labelLarge)
-                    .foregroundStyle(isSelected ? colors.primary : colors.onBackground)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-
-                Spacer(minLength: 0)
-
-                if isSelected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(colors.primary)
-                        .accessibilityHidden(true)
-                }
-            }
-            .padding(.horizontal, 10)
-            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(isSelected ? colors.primary.opacity(0.10) : colors.surfaceContainer.opacity(0.7))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(isSelected ? colors.primary : Color.clear, lineWidth: 1.5)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .accessibilityHidden(true)
         }
-        .buttonStyle(PressableButtonStyle())
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
-        .accessibilityLabel("Цветовая схема \(palette.title)")
-        .accessibilityHint(isSelected ? "Схема уже выбрана" : palette.subtitle)
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(colors.surfaceContainer.opacity(0.7))
+        )
     }
 }
 

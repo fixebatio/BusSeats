@@ -37,8 +37,107 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToInt
 
 // MARK: - Цвета
+
+/// Акцентный цвет приложения, заданный оттенком на цветовом круге (0…360°).
+object AccentColor {
+    /// Синий акцент по умолчанию (как в исходном оформлении).
+    const val DEFAULT_HUE: Float = 217f
+
+    /// Приводит оттенок к диапазону 0..<360.
+    fun normalized(hue: Float): Float {
+        val remainder = hue % 360f
+        return if (remainder < 0f) remainder + 360f else remainder
+    }
+
+    /// Человеческое название оттенка для подписи в настройках и озвучивания.
+    fun title(hue: Float): String {
+        val value = normalized(hue)
+        return when {
+            value < 15f -> "Красный"
+            value < 45f -> "Оранжевый"
+            value < 70f -> "Жёлтый"
+            value < 100f -> "Салатовый"
+            value < 145f -> "Зелёный"
+            value < 165f -> "Изумрудный"
+            value < 195f -> "Бирюзовый"
+            value < 225f -> "Голубой"
+            value < 255f -> "Синий"
+            value < 285f -> "Фиолетовый"
+            value < 315f -> "Пурпурный"
+            value < 345f -> "Розовый"
+            else -> "Красный"
+        }
+    }
+
+    /// Чистый цвет оттенка для кольца и маркера цветового круга (не зависит от темы).
+    fun wheelColor(hue: Float): Color = Color.hsv(
+        hue = normalized(hue),
+        saturation = 0.82f,
+        value = 0.95f,
+    )
+}
+
+/// Цвет в модели HSL: из него собирается вся палитра для произвольного оттенка акцента.
+private data class HSL(
+    val hue: Float,
+    val saturation: Float,
+    val lightness: Float,
+) {
+    val rgb: Triple<Float, Float, Float>
+        get() {
+            val sector = AccentColor.normalized(hue) / 60f
+            val chroma = (1f - abs(2f * lightness - 1f)) * saturation
+            val second = chroma * (1f - abs(sector % 2f - 1f))
+            val match = lightness - chroma / 2f
+            val base: Triple<Float, Float, Float> = when {
+                sector < 1f -> Triple(chroma, second, 0f)
+                sector < 2f -> Triple(second, chroma, 0f)
+                sector < 3f -> Triple(0f, chroma, second)
+                sector < 4f -> Triple(0f, second, chroma)
+                sector < 5f -> Triple(second, 0f, chroma)
+                else -> Triple(chroma, 0f, second)
+            }
+            return Triple(
+                min(1f, base.first + match),
+                min(1f, base.second + match),
+                min(1f, base.third + match),
+            )
+        }
+
+    val color: Color
+        get() {
+            val (red, green, blue) = rgb
+            return Color(red = red, green = green, blue = blue, alpha = 1f)
+        }
+
+    /// Относительная яркость по WCAG (0 — чёрный, 1 — белый).
+    val luminance: Double
+        get() {
+            val (red, green, blue) = rgb
+            fun linear(channel: Float): Double {
+                val value = channel.toDouble()
+                return if (value <= 0.03928) value / 12.92 else ((value + 0.055) / 1.055).pow(2.4)
+            }
+            return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+        }
+
+    companion object {
+        /// Контраст между двумя цветами по WCAG (от 1 до 21).
+        fun contrast(first: HSL, second: HSL): Double {
+            val brighter = max(first.luminance, second.luminance)
+            val darker = min(first.luminance, second.luminance)
+            return (brighter + 0.05) / (darker + 0.05)
+        }
+    }
+}
 
 /// Палитра Material 3 для светлой и тёмной темы.
 data class AppColors(
@@ -55,184 +154,97 @@ data class AppColors(
     val cardShadow: Color,
 ) {
     companion object {
-        val Light = AppColors(
-            background = Color(0xFFF8F9FA),
-            surface = Color(0xFFFFFFFF),
-            surfaceContainer = Color(0xFFEEF0F3),
-            primary = Color(0xFF1A73E8),
-            onPrimary = Color(0xFFFFFFFF),
-            onBackground = Color(0xFF1F1F1F),
-            onSurfaceVariant = Color(0xFF5F6368),
-            success = Color(0xFF1E8E3E),
-            error = Color(0xFFD93025),
-            cardShadow = Color(0x14000000),
-        )
+        /// Светлая палитра с синим акцентом по умолчанию.
+        val Light = appColorsFor(AccentColor.DEFAULT_HUE, darkTheme = false)
 
-        val Dark = AppColors(
-            background = Color(0xFF121212),
-            surface = Color(0xFF1E1E1E),
-            surfaceContainer = Color(0xFF2A2A2A),
-            primary = Color(0xFF8AB4F8),
-            onPrimary = Color(0xFF0B2B57),
-            onBackground = Color(0xFFE8EAED),
-            onSurfaceVariant = Color(0xFF9AA0A6),
-            success = Color(0xFF81C995),
-            error = Color(0xFFF28B82),
-            cardShadow = Color(0x14000000),
-        )
+        /// Тёмная палитра с синим акцентом по умолчанию.
+        val Dark = appColorsFor(AccentColor.DEFAULT_HUE, darkTheme = true)
 
         /// Тёмная палитра для AMOLED-экранов: чистый чёрный фон (#000000) и приподнятые карточки.
-        val Amoled = AppColors(
-            background = Color(0xFF000000),
-            surface = Color(0xFF0E0E10),
-            surfaceContainer = Color(0xFF1C1C1F),
-            primary = Color(0xFF8AB4F8),
-            onPrimary = Color(0xFF0B2B57),
-            onBackground = Color(0xFFE8EAED),
-            onSurfaceVariant = Color(0xFF9AA0A6),
-            success = Color(0xFF81C995),
-            error = Color(0xFFF28B82),
-            cardShadow = Color(0x14000000),
-        )
+        val Amoled = appColorsFor(AccentColor.DEFAULT_HUE, darkTheme = true, amoled = true)
     }
 }
 
 /// Текущая палитра приложения для светлой или тёмной темы.
 val LocalAppColors = staticCompositionLocalOf { AppColors.Light }
 
-/// Цветовая схема (акцент): меняет основной цвет, фон, карточки и надписи.
-enum class AccentPalette(val id: String, val title: String, val description: String) {
-    Blue("blue", "Синий", "Классический синий акцент"),
-    Green("green", "Зелёный", "Свежий зелёный акцент"),
-    Teal("teal", "Бирюзовый", "Спокойный бирюзовый акцент"),
-    Violet("violet", "Фиолетовый", "Выразительный фиолетовый акцент"),
-    Orange("orange", "Оранжевый", "Тёплый оранжевый акцент"),
-    Rose("rose", "Розовый", "Мягкий розовый акцент");
+/// Собирает палитру из оттенка акцента для светлой, тёмной или AMOLED-темы.
+fun appColorsFor(
+    hue: Float,
+    darkTheme: Boolean,
+    amoled: Boolean = false,
+): AppColors {
+    val baseHue = AccentColor.normalized(hue)
 
-    /// Палитра для выбранной темы и схемы (светлая, тёмная, AMOLED).
-    fun colors(darkTheme: Boolean, amoled: Boolean = false): AppColors {
-        if (this == Blue) {
-            return when {
-                amoled -> AppColors.Amoled
-                darkTheme -> AppColors.Dark
-                else -> AppColors.Light
-            }
-        }
-        return if (darkTheme) darkColors(amoled) else lightColors()
+    if (!darkTheme && !amoled) {
+        // Светлая тема: основной цвет затемняется, пока белый текст на нём не станет читаемым.
+        val primary = readableLightPrimary(baseHue)
+        return AppColors(
+            background = HSL(baseHue, 0.45f, 0.965f).color,
+            surface = Color(0xFFFFFFFF),
+            surfaceContainer = HSL(baseHue, 0.38f, 0.92f).color,
+            primary = primary.color,
+            onPrimary = Color(0xFFFFFFFF),
+            onBackground = HSL(baseHue, 0.25f, 0.12f).color,
+            onSurfaceVariant = HSL(baseHue, 0.14f, 0.40f).color,
+            success = Color(0xFF1E8E3E),
+            error = Color(0xFFD93025),
+            cardShadow = Color(0x14000000),
+        )
     }
 
-    /// Цвета миниатюры палитры для списка выбора: фон, акцент и цвет текста.
-    fun previewColors(darkTheme: Boolean): Triple<Color, Color, Color> {
-        val sample = colors(darkTheme = darkTheme, amoled = false)
-        return Triple(sample.background, sample.primary, sample.onBackground)
+    // Тёмная и AMOLED-тема: светлый пастельный акцент и тёмный текст на нём.
+    val primary = HSL(baseHue, 0.78f, 0.72f)
+    var onPrimary = HSL(baseHue, 0.65f, 0.18f)
+    if (HSL.contrast(primary, onPrimary) < 4.5) {
+        onPrimary = HSL(baseHue, 0.65f, 0.10f)
     }
-
-    private fun lightColors(): AppColors = when (this) {
-        Green -> lightPalette(
-            0xFFF3F8F3, 0xFFFFFFFF, 0xFFE4F0E6, 0xFF1E7E34, 0xFFFFFFFF, 0xFF1B2A1D, 0xFF566B59,
-        )
-        Teal -> lightPalette(
-            0xFFF2F8F8, 0xFFFFFFFF, 0xFFE1F0F0, 0xFF00796B, 0xFFFFFFFF, 0xFF182A2A, 0xFF516869,
-        )
-        Violet -> lightPalette(
-            0xFFF6F4FB, 0xFFFFFFFF, 0xFFEAE5F5, 0xFF6741D9, 0xFFFFFFFF, 0xFF211B2E, 0xFF635B75,
-        )
-        Orange -> lightPalette(
-            0xFFFBF6F1, 0xFFFFFFFF, 0xFFF3E8DC, 0xFFB45309, 0xFFFFFFFF, 0xFF2C2016, 0xFF6E5D4F,
-        )
-        Rose -> lightPalette(
-            0xFFFBF4F6, 0xFFFFFFFF, 0xFFF4E4E9, 0xFFB8285C, 0xFFFFFFFF, 0xFF2C1B21, 0xFF6E5760,
-        )
-        else -> AppColors.Light
-    }
-
-    private fun darkColors(amoled: Boolean): AppColors = when (this) {
-        Green -> darkPalette(
-            amoled, 0xFF0F1511, 0xFF18211A, 0xFF243128, 0xFF7DD68C, 0xFF0B2B12, 0xFFE4EFE5,
-            0xFF9BB09D, 0xFF0A110B, 0xFF142018,
-        )
-        Teal -> darkPalette(
-            amoled, 0xFF0D1515, 0xFF162121, 0xFF213030, 0xFF5FD6C6, 0xFF003731, 0xFFDFF1EF,
-            0xFF94B2AF, 0xFF081111, 0xFF122020,
-        )
-        Violet -> darkPalette(
-            amoled, 0xFF121019, 0xFF1B1726, 0xFF282236, 0xFFB79CFF, 0xFF2A1660, 0xFFEAE4F5,
-            0xFFA79FB8, 0xFF0C0914, 0xFF181322,
-        )
-        Orange -> darkPalette(
-            amoled, 0xFF17120D, 0xFF221A13, 0xFF32271D, 0xFFFFB870, 0xFF4A2800, 0xFFF3E7DA,
-            0xFFBFAE9D, 0xFF120C07, 0xFF20170F,
-        )
-        Rose -> darkPalette(
-            amoled, 0xFF171013, 0xFF22171B, 0xFF32232A, 0xFFFF9CB8, 0xFF5A1130, 0xFFF3E3E8,
-            0xFFBFA6AF, 0xFF120A0E, 0xFF20141A,
-        )
-        else -> AppColors.Dark
-    }
-
-    private fun lightPalette(
-        background: Long,
-        surface: Long,
-        surfaceContainer: Long,
-        primary: Long,
-        onPrimary: Long,
-        onBackground: Long,
-        onSurfaceVariant: Long,
-    ): AppColors = AppColors(
-        background = Color(background),
-        surface = Color(surface),
-        surfaceContainer = Color(surfaceContainer),
-        primary = Color(primary),
-        onPrimary = Color(onPrimary),
-        onBackground = Color(onBackground),
-        onSurfaceVariant = Color(onSurfaceVariant),
-        success = Color(0xFF1E8E3E),
-        error = Color(0xFFD93025),
-        cardShadow = Color(0x14000000),
-    )
-
-    private fun darkPalette(
-        amoled: Boolean,
-        darkBackground: Long,
-        darkSurface: Long,
-        darkContainer: Long,
-        primary: Long,
-        onPrimary: Long,
-        onBackground: Long,
-        onSurfaceVariant: Long,
-        amoledSurface: Long,
-        amoledContainer: Long,
-    ): AppColors = AppColors(
-        background = Color(if (amoled) 0xFF000000 else darkBackground),
-        surface = Color(if (amoled) amoledSurface else darkSurface),
-        surfaceContainer = Color(if (amoled) amoledContainer else darkContainer),
-        primary = Color(primary),
-        onPrimary = Color(onPrimary),
-        onBackground = Color(onBackground),
-        onSurfaceVariant = Color(onSurfaceVariant),
+    return AppColors(
+        background = if (amoled) Color(0xFF000000) else HSL(baseHue, 0.25f, 0.07f).color,
+        surface = HSL(baseHue, 0.25f, if (amoled) 0.055f else 0.115f).color,
+        surfaceContainer = HSL(baseHue, 0.22f, if (amoled) 0.105f else 0.18f).color,
+        primary = primary.color,
+        onPrimary = onPrimary.color,
+        onBackground = HSL(baseHue, 0.35f, 0.92f).color,
+        onSurfaceVariant = HSL(baseHue, 0.16f, 0.68f).color,
         success = Color(0xFF81C995),
         error = Color(0xFFF28B82),
         cardShadow = Color(0x14000000),
     )
+}
 
-    companion object {
-        /// Восстанавливает цветовую схему по строковому ключу из настроек; неизвестное значение — синяя.
-        fun fromId(id: String?): AccentPalette = entries.firstOrNull { it.id == id } ?: Blue
+/// Подбирает основной цвет для светлой темы с контрастом не ниже 4.6 к белому тексту.
+private fun readableLightPrimary(hue: Float): HSL {
+    val white = HSL(hue, 0f, 1f)
+    var lightness = 0.42f
+    var candidate = HSL(hue, 0.72f, lightness)
+    while (HSL.contrast(candidate, white) < 4.6 && lightness > 0.16f) {
+        lightness -= 0.01f
+        candidate = HSL(hue, 0.72f, lightness)
     }
+    return candidate
+}
+
+/// HEX-строка цвета в формате #RRGGBB (для подписи в настройках).
+fun Color.toHexString(): String {
+    val r = (red * 255f).roundToInt().coerceIn(0, 255)
+    val g = (green * 255f).roundToInt().coerceIn(0, 255)
+    val b = (blue * 255f).roundToInt().coerceIn(0, 255)
+    return String.format(Locale.US, "#%02X%02X%02X", r, g, b)
 }
 
 /// Тема BusSeats: передаёт палитру и базовую схему Material 3.
 /// [amoled] включает чёрную AMOLED-палитру (всегда тёмная, фон #000000).
-/// [palette] выбирает цветовую схему (акцент, фон, надписи).
+/// [accentHue] задаёт оттенок акцента на цветовом круге (0…360°).
 @Composable
 fun BusSeatsTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     amoled: Boolean = false,
-    palette: AccentPalette = AccentPalette.Blue,
+    accentHue: Float = AccentColor.DEFAULT_HUE,
     content: @Composable () -> Unit,
 ) {
     val isDark = amoled || darkTheme
-    val colors = palette.colors(darkTheme = darkTheme, amoled = amoled)
+    val colors = appColorsFor(hue = accentHue, darkTheme = darkTheme, amoled = amoled)
     val materialColors = if (isDark) {
         darkColorScheme(
             primary = colors.primary,

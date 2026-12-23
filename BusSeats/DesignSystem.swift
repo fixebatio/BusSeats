@@ -35,268 +35,227 @@ extension Color {
 
         self.init(.sRGB, red: red, green: green, blue: blue, opacity: alpha)
     }
-
-    /// Возвращает цвет из пары «светлая / тёмная тема» для текущей схемы.
-    init(light: String, dark: String, scheme: ColorScheme) {
-        self.init(hex: scheme == .dark ? dark : light)
-    }
 }
 
-/// Цветовая схема (акцент) приложения: меняет основной цвет, фон, карточки и надписи.
-enum AccentPalette: String, CaseIterable, Identifiable {
-    case blue
-    case green
-    case teal
-    case violet
-    case orange
-    case rose
+/// Акцентный цвет приложения, заданный оттенком на цветовом круге (0…360°).
+struct AccentColor: Equatable {
+    /// Оттенок: 0° — красный, 60° — жёлтый, 120° — зелёный, 180° — бирюзовый, 240° — синий, 300° — пурпурный.
+    var hue: Double
 
-    var id: String { rawValue }
+    /// Синий акцент по умолчанию (как в исходном оформлении).
+    static let defaultHue: Double = 217
 
+    init(hue: Double) {
+        self.hue = Self.normalized(hue)
+    }
+
+    /// Приводит оттенок к диапазону 0..<360.
+    static func normalized(_ value: Double) -> Double {
+        let remainder = value.truncatingRemainder(dividingBy: 360)
+        return remainder < 0 ? remainder + 360 : remainder
+    }
+
+    /// Человеческое название оттенка для подписи в настройках и озвучивания.
     var title: String {
-        switch self {
-        case .blue: return "Синий"
-        case .green: return "Зелёный"
-        case .teal: return "Бирюзовый"
-        case .violet: return "Фиолетовый"
-        case .orange: return "Оранжевый"
-        case .rose: return "Розовый"
+        let value = Self.normalized(hue)
+        switch value {
+        case ..<15: return "Красный"
+        case ..<45: return "Оранжевый"
+        case ..<70: return "Жёлтый"
+        case ..<100: return "Салатовый"
+        case ..<145: return "Зелёный"
+        case ..<165: return "Изумрудный"
+        case ..<195: return "Бирюзовый"
+        case ..<225: return "Голубой"
+        case ..<255: return "Синий"
+        case ..<285: return "Фиолетовый"
+        case ..<315: return "Пурпурный"
+        case ..<345: return "Розовый"
+        default: return "Красный"
         }
     }
 
-    var subtitle: String {
-        switch self {
-        case .blue: return "Классический синий акцент"
-        case .green: return "Свежий зелёный акцент"
-        case .teal: return "Спокойный бирюзовый акцент"
-        case .violet: return "Выразительный фиолетовый акцент"
-        case .orange: return "Тёплый оранжевый акцент"
-        case .rose: return "Мягкий розовый акцент"
+    /// Чистый цвет оттенка для кольца и маркера цветового круга (не зависит от темы).
+    var wheelColor: Color {
+        Color(hue: hue / 360, saturation: 0.82, brightness: 0.95)
+    }
+}
+
+/// Цвет в модели HSL: из него собирается вся палитра для произвольного оттенка акцента.
+private struct HSL {
+    let hue: Double
+    let saturation: Double
+    let lightness: Double
+
+    var rgb: (red: Double, green: Double, blue: Double) {
+        let sector = AccentColor.normalized(hue) / 60
+        let chroma = (1 - abs(2 * lightness - 1)) * saturation
+        let second = chroma * (1 - abs(sector.truncatingRemainder(dividingBy: 2) - 1))
+        let match = lightness - chroma / 2
+        let base: (Double, Double, Double)
+        switch sector {
+        case 0..<1: base = (chroma, second, 0)
+        case 1..<2: base = (second, chroma, 0)
+        case 2..<3: base = (0, chroma, second)
+        case 3..<4: base = (0, second, chroma)
+        case 4..<5: base = (second, 0, chroma)
+        default: base = (chroma, 0, second)
         }
+        return (
+            min(1, base.0 + match),
+            min(1, base.1 + match),
+            min(1, base.2 + match)
+        )
     }
 
-    /// Цвета миниатюры палитры для списка выбора: фон, акцент и цвет текста.
-    func preview(for scheme: ColorScheme) -> (background: Color, accent: Color, text: Color) {
-        let sample = AppColors(scheme: scheme, palette: self)
-        return (sample.background, sample.primary, sample.onBackground)
+    var color: Color {
+        let value = rgb
+        return Color(.sRGB, red: value.red, green: value.green, blue: value.blue, opacity: 1)
+    }
+
+    /// Относительная яркость по WCAG (0 — чёрный, 1 — белый).
+    var luminance: Double {
+        let value = rgb
+        func linear(_ channel: Double) -> Double {
+            channel <= 0.03928 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(value.red)
+            + 0.7152 * linear(value.green)
+            + 0.0722 * linear(value.blue)
+    }
+
+    /// Контраст между двумя цветами по WCAG (от 1 до 21).
+    static func contrast(_ first: HSL, _ second: HSL) -> Double {
+        let brighter = max(first.luminance, second.luminance)
+        let darker = min(first.luminance, second.luminance)
+        return (brighter + 0.05) / (darker + 0.05)
+    }
+
+    /// HEX-строка цвета в формате #RRGGBB.
+    var hex: String {
+        let value = rgb
+        return String(
+            format: "#%02X%02X%02X",
+            Int((value.red * 255).rounded()),
+            Int((value.green * 255).rounded()),
+            Int((value.blue * 255).rounded())
+        )
     }
 }
 
-/// Набор цветов одной темы (светлой, тёмной или AMOLED) для выбранной палитры.
-private struct PaletteColors {
-    let background: String
-    let surface: String
-    let surfaceContainer: String
-    let primary: String
-    let onPrimary: String
-    let onBackground: String
-    let onSurfaceVariant: String
-    let success: String
-    let error: String
+/// Набор цветов одной темы, вычисленный из оттенка акцента.
+private struct PaletteValues {
+    let background: Color
+    let surface: Color
+    let surfaceContainer: Color
+    let primary: Color
+    let onPrimary: Color
+    let onBackground: Color
+    let onSurfaceVariant: Color
+    let success: Color
+    let error: Color
+    let primaryHex: String
 }
 
-/// Палитра Material 3 для светлой, тёмной и AMOLED-темы и выбранной цветовой схемы.
+/// Палитра Material 3 для светлой, тёмной и AMOLED-темы и выбранного оттенка акцента.
 struct AppColors {
     let scheme: ColorScheme
     /// Чёрная AMOLED-палитра: фон #000000 и приподнятые тёмные карточки.
     let isAmoled: Bool
-    /// Выбранная пользователем цветовая схема (акцент).
-    let palette: AccentPalette
+    /// Оттенок акцента на цветовом круге (0…360°).
+    let hue: Double
 
-    init(scheme: ColorScheme, isAmoled: Bool = false, palette: AccentPalette = .blue) {
+    private let values: PaletteValues
+
+    init(scheme: ColorScheme, isAmoled: Bool = false, hue: Double = AccentColor.defaultHue) {
+        let normalized = AccentColor.normalized(hue)
         self.scheme = scheme
         self.isAmoled = isAmoled
-        self.palette = palette
+        self.hue = normalized
+        self.values = Self.makeValues(hue: normalized, isDark: scheme == .dark, isAmoled: isAmoled)
     }
 
-    /// Палитра по выбранной теме, цветовой схеме и системной схеме оформления.
-    init(theme: AppTheme, palette: AccentPalette = .blue, systemScheme: ColorScheme) {
+    /// Палитра по выбранной теме, оттенку акцента и системной схеме оформления.
+    init(theme: AppTheme, hue: Double = AccentColor.defaultHue, systemScheme: ColorScheme) {
         switch theme {
         case .system:
-            self.init(scheme: systemScheme, palette: palette)
+            self.init(scheme: systemScheme, hue: hue)
         case .light:
-            self.init(scheme: .light, palette: palette)
+            self.init(scheme: .light, hue: hue)
         case .dark:
-            self.init(scheme: .dark, palette: palette)
+            self.init(scheme: .dark, hue: hue)
         case .amoled:
-            self.init(scheme: .dark, isAmoled: true, palette: palette)
+            self.init(scheme: .dark, isAmoled: true, hue: hue)
         }
     }
 
-    private var values: PaletteColors {
-        Self.values(palette: palette, scheme: scheme, isAmoled: isAmoled)
-    }
+    var background: Color { values.background }
+    var surface: Color { values.surface }
+    var surfaceContainer: Color { values.surfaceContainer }
+    var primary: Color { values.primary }
+    var onPrimary: Color { values.onPrimary }
+    var onBackground: Color { values.onBackground }
+    var onSurfaceVariant: Color { values.onSurfaceVariant }
+    var success: Color { values.success }
+    var error: Color { values.error }
 
-    var background: Color { Color(hex: values.background) }
-    var surface: Color { Color(hex: values.surface) }
-    var surfaceContainer: Color { Color(hex: values.surfaceContainer) }
-    var primary: Color { Color(hex: values.primary) }
-    var onPrimary: Color { Color(hex: values.onPrimary) }
-    var onBackground: Color { Color(hex: values.onBackground) }
-    var onSurfaceVariant: Color { Color(hex: values.onSurfaceVariant) }
-    var success: Color { Color(hex: values.success) }
-    var error: Color { Color(hex: values.error) }
+    /// HEX-строка основного цвета (для подписи в настройках).
+    var primaryHex: String { values.primaryHex }
 
     /// Мягкая тень только для карточек.
     var cardShadow: Color { Color.black.opacity(0.08) }
 
-    /// Возвращает цвета выбранной палитры для светлой, тёмной или AMOLED-темы.
-    private static func values(
-        palette: AccentPalette,
-        scheme: ColorScheme,
-        isAmoled: Bool
-    ) -> PaletteColors {
-        let isDark = scheme == .dark
+    /// Собирает палитру из оттенка акцента для светлой, тёмной или AMOLED-темы.
+    private static func makeValues(hue: Double, isDark: Bool, isAmoled: Bool) -> PaletteValues {
+        let baseHue = AccentColor.normalized(hue)
 
-        if palette == .blue {
-            if isAmoled {
-                return PaletteColors(
-                    background: "000000",
-                    surface: "0E0E10",
-                    surfaceContainer: "1C1C1F",
-                    primary: "8AB4F8",
-                    onPrimary: "0B2B57",
-                    onBackground: "E8EAED",
-                    onSurfaceVariant: "9AA0A6",
-                    success: "81C995",
-                    error: "F28B82"
-                )
-            }
-            if isDark {
-                return PaletteColors(
-                    background: "121212",
-                    surface: "1E1E1E",
-                    surfaceContainer: "2A2A2A",
-                    primary: "8AB4F8",
-                    onPrimary: "0B2B57",
-                    onBackground: "E8EAED",
-                    onSurfaceVariant: "9AA0A6",
-                    success: "81C995",
-                    error: "F28B82"
-                )
-            }
-            return PaletteColors(
-                background: "F8F9FA",
-                surface: "FFFFFF",
-                surfaceContainer: "EEF0F3",
-                primary: "1A73E8",
-                onPrimary: "FFFFFF",
-                onBackground: "1F1F1F",
-                onSurfaceVariant: "5F6368",
-                success: "1E8E3E",
-                error: "D93025"
+        guard isDark else {
+            // Светлая тема: основной цвет затемняется, пока белый текст на нём не станет читаемым.
+            let primary = readableLightPrimary(hue: baseHue)
+            return PaletteValues(
+                background: HSL(hue: baseHue, saturation: 0.45, lightness: 0.965).color,
+                surface: Color(.sRGB, red: 1, green: 1, blue: 1, opacity: 1),
+                surfaceContainer: HSL(hue: baseHue, saturation: 0.38, lightness: 0.92).color,
+                primary: primary.color,
+                onPrimary: Color.white,
+                onBackground: HSL(hue: baseHue, saturation: 0.25, lightness: 0.12).color,
+                onSurfaceVariant: HSL(hue: baseHue, saturation: 0.14, lightness: 0.40).color,
+                success: Color(hex: "1E8E3E"),
+                error: Color(hex: "D93025"),
+                primaryHex: primary.hex
             )
         }
 
-        switch palette {
-        case .green:
-            if isAmoled {
-                return PaletteColors(
-                    background: "000000", surface: "0A110B", surfaceContainer: "142018",
-                    primary: "7DD68C", onPrimary: "0B2B12", onBackground: "E4EFE5",
-                    onSurfaceVariant: "9BB09D", success: "81C995", error: "F28B82"
-                )
-            }
-            if isDark {
-                return PaletteColors(
-                    background: "0F1511", surface: "18211A", surfaceContainer: "243128",
-                    primary: "7DD68C", onPrimary: "0B2B12", onBackground: "E4EFE5",
-                    onSurfaceVariant: "9BB09D", success: "81C995", error: "F28B82"
-                )
-            }
-            return PaletteColors(
-                background: "F3F8F3", surface: "FFFFFF", surfaceContainer: "E4F0E6",
-                primary: "1E7E34", onPrimary: "FFFFFF", onBackground: "1B2A1D",
-                onSurfaceVariant: "566B59", success: "1E8E3E", error: "D93025"
-            )
-        case .teal:
-            if isAmoled {
-                return PaletteColors(
-                    background: "000000", surface: "081111", surfaceContainer: "122020",
-                    primary: "5FD6C6", onPrimary: "003731", onBackground: "DFF1EF",
-                    onSurfaceVariant: "94B2AF", success: "81C995", error: "F28B82"
-                )
-            }
-            if isDark {
-                return PaletteColors(
-                    background: "0D1515", surface: "162121", surfaceContainer: "213030",
-                    primary: "5FD6C6", onPrimary: "003731", onBackground: "DFF1EF",
-                    onSurfaceVariant: "94B2AF", success: "81C995", error: "F28B82"
-                )
-            }
-            return PaletteColors(
-                background: "F2F8F8", surface: "FFFFFF", surfaceContainer: "E1F0F0",
-                primary: "00796B", onPrimary: "FFFFFF", onBackground: "182A2A",
-                onSurfaceVariant: "516869", success: "1E8E3E", error: "D93025"
-            )
-        case .violet:
-            if isAmoled {
-                return PaletteColors(
-                    background: "000000", surface: "0C0914", surfaceContainer: "181322",
-                    primary: "B79CFF", onPrimary: "2A1660", onBackground: "EAE4F5",
-                    onSurfaceVariant: "A79FB8", success: "81C995", error: "F28B82"
-                )
-            }
-            if isDark {
-                return PaletteColors(
-                    background: "121019", surface: "1B1726", surfaceContainer: "282236",
-                    primary: "B79CFF", onPrimary: "2A1660", onBackground: "EAE4F5",
-                    onSurfaceVariant: "A79FB8", success: "81C995", error: "F28B82"
-                )
-            }
-            return PaletteColors(
-                background: "F6F4FB", surface: "FFFFFF", surfaceContainer: "EAE5F5",
-                primary: "6741D9", onPrimary: "FFFFFF", onBackground: "211B2E",
-                onSurfaceVariant: "635B75", success: "1E8E3E", error: "D93025"
-            )
-        case .orange:
-            if isAmoled {
-                return PaletteColors(
-                    background: "000000", surface: "120C07", surfaceContainer: "20170F",
-                    primary: "FFB870", onPrimary: "4A2800", onBackground: "F3E7DA",
-                    onSurfaceVariant: "BFAE9D", success: "81C995", error: "F28B82"
-                )
-            }
-            if isDark {
-                return PaletteColors(
-                    background: "17120D", surface: "221A13", surfaceContainer: "32271D",
-                    primary: "FFB870", onPrimary: "4A2800", onBackground: "F3E7DA",
-                    onSurfaceVariant: "BFAE9D", success: "81C995", error: "F28B82"
-                )
-            }
-            return PaletteColors(
-                background: "FBF6F1", surface: "FFFFFF", surfaceContainer: "F3E8DC",
-                primary: "B45309", onPrimary: "FFFFFF", onBackground: "2C2016",
-                onSurfaceVariant: "6E5D4F", success: "1E8E3E", error: "D93025"
-            )
-        case .rose:
-            if isAmoled {
-                return PaletteColors(
-                    background: "000000", surface: "120A0E", surfaceContainer: "20141A",
-                    primary: "FF9CB8", onPrimary: "5A1130", onBackground: "F3E3E8",
-                    onSurfaceVariant: "BFA6AF", success: "81C995", error: "F28B82"
-                )
-            }
-            if isDark {
-                return PaletteColors(
-                    background: "171013", surface: "22171B", surfaceContainer: "32232A",
-                    primary: "FF9CB8", onPrimary: "5A1130", onBackground: "F3E3E8",
-                    onSurfaceVariant: "BFA6AF", success: "81C995", error: "F28B82"
-                )
-            }
-            return PaletteColors(
-                background: "FBF4F6", surface: "FFFFFF", surfaceContainer: "F4E4E9",
-                primary: "B8285C", onPrimary: "FFFFFF", onBackground: "2C1B21",
-                onSurfaceVariant: "6E5760", success: "1E8E3E", error: "D93025"
-            )
-        case .blue:
-            // Обработан выше.
-            return PaletteColors(
-                background: "F8F9FA", surface: "FFFFFF", surfaceContainer: "EEF0F3",
-                primary: "1A73E8", onPrimary: "FFFFFF", onBackground: "1F1F1F",
-                onSurfaceVariant: "5F6368", success: "1E8E3E", error: "D93025"
-            )
+        // Тёмная и AMOLED-тема: светлый пастельный акцент и тёмный текст на нём.
+        let primary = HSL(hue: baseHue, saturation: 0.78, lightness: 0.72)
+        var onPrimary = HSL(hue: baseHue, saturation: 0.65, lightness: 0.18)
+        if HSL.contrast(primary, onPrimary) < 4.5 {
+            onPrimary = HSL(hue: baseHue, saturation: 0.65, lightness: 0.10)
         }
+        return PaletteValues(
+            background: isAmoled ? Color.black : HSL(hue: baseHue, saturation: 0.25, lightness: 0.07).color,
+            surface: HSL(hue: baseHue, saturation: 0.25, lightness: isAmoled ? 0.055 : 0.115).color,
+            surfaceContainer: HSL(hue: baseHue, saturation: 0.22, lightness: isAmoled ? 0.105 : 0.18).color,
+            primary: primary.color,
+            onPrimary: onPrimary.color,
+            onBackground: HSL(hue: baseHue, saturation: 0.35, lightness: 0.92).color,
+            onSurfaceVariant: HSL(hue: baseHue, saturation: 0.16, lightness: 0.68).color,
+            success: Color(hex: "81C995"),
+            error: Color(hex: "F28B82"),
+            primaryHex: primary.hex
+        )
+    }
+
+    /// Подбирает основной цвет для светлой темы с контрастом не ниже 4.6 к белому тексту.
+    private static func readableLightPrimary(hue: Double) -> HSL {
+        let white = HSL(hue: hue, saturation: 0, lightness: 1)
+        var lightness = 0.42
+        var candidate = HSL(hue: hue, saturation: 0.72, lightness: lightness)
+        while HSL.contrast(candidate, white) < 4.6 && lightness > 0.16 {
+            lightness -= 0.01
+            candidate = HSL(hue: hue, saturation: 0.72, lightness: lightness)
+        }
+        return candidate
     }
 }
 
@@ -354,12 +313,12 @@ struct PressableButtonStyle: ButtonStyle {
     }
 }
 
-/// Отклик кнопки места: только визуальное нажатие, без изменения состояния.
+/// Отклик плитки места: лёгкое сжатие при нажатии (схема мест и редактор).
 struct SeatButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.94 : 1)
-            .opacity(configuration.isPressed ? 0.68 : 1)
+            .scaleEffect(configuration.isPressed ? 0.93 : 1)
+            .opacity(configuration.isPressed ? 0.9 : 1)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }

@@ -59,7 +59,7 @@ struct AppRootView: View {
         AppColors(
             scheme: effectiveScheme,
             isAmoled: forcedScheme == nil && prefs.theme == .amoled,
-            palette: prefs.palette
+            hue: prefs.accentHue
         )
     }
 

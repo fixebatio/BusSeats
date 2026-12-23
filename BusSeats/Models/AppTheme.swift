@@ -56,11 +56,11 @@ final class AppPreferences: ObservableObject {
         }
     }
 
-    /// Выбранная цветовая схема (акцент, фон и надписи).
-    @Published var palette: AccentPalette {
+    /// Оттенок акцентного цвета на цветовом круге (0…360°).
+    @Published var accentHue: Double {
         didSet {
-            guard palette != oldValue else { return }
-            defaults.set(palette.rawValue, forKey: Self.paletteKey)
+            guard accentHue != oldValue else { return }
+            defaults.set(accentHue, forKey: Self.accentHueKey)
         }
     }
 
@@ -77,8 +77,15 @@ final class AppPreferences: ObservableObject {
         self.defaults = defaults
         let rawTheme = defaults.string(forKey: Self.themeKey)
         self.theme = rawTheme.flatMap { AppTheme(rawValue: $0) } ?? .system
-        let rawPalette = defaults.string(forKey: Self.paletteKey)
-        self.palette = rawPalette.flatMap { AccentPalette(rawValue: $0) } ?? .blue
+        if defaults.object(forKey: Self.accentHueKey) != nil {
+            self.accentHue = AccentColor.normalized(defaults.double(forKey: Self.accentHueKey))
+        } else if let legacyPalette = defaults.string(forKey: Self.legacyPaletteKey) {
+            // Перенос выбора из прежних 6 цветовых схем в оттенок на цветовом круге.
+            self.accentHue = Self.legacyHue(for: legacyPalette)
+            defaults.removeObject(forKey: Self.legacyPaletteKey)
+        } else {
+            self.accentHue = AccentColor.defaultHue
+        }
 
         if let data = defaults.data(forKey: Self.recentQueriesKey),
            let decoded = try? JSONDecoder().decode([RecentQuery].self, from: data) {
@@ -143,8 +150,21 @@ final class AppPreferences: ObservableObject {
         defaults.set(data, forKey: Self.recentQueriesKey)
     }
 
+    /// Оттенок для прежних именованных схем: blue, green, teal, violet, orange, rose.
+    private static func legacyHue(for id: String) -> Double {
+        switch id {
+        case "green": return 133
+        case "teal": return 173
+        case "violet": return 255
+        case "orange": return 28
+        case "rose": return 340
+        default: return AccentColor.defaultHue
+        }
+    }
+
     private static let themeKey = "busseats.theme"
-    private static let paletteKey = "busseats.palette"
+    private static let accentHueKey = "busseats.accentHue"
+    private static let legacyPaletteKey = "busseats.palette"
     private static let recentQueriesKey = "busseats.recentQueries"
     private static let recentBusesKey = "busseats.recentBuses"
     private static let onboardingKey = "busseats.onboardingSeen"

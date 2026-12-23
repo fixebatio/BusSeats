@@ -16,6 +16,8 @@ struct SearchView: View {
     @State private var validationMessage: String?
     @State private var path: [Bus] = []
     @State private var showSettings = false
+    /// Развёрнут ли нижний «островок» поиска в полную форму.
+    @State private var isIslandExpanded = false
     @FocusState private var isSearchFieldFocused: Bool
 
     init(store: BusStore, prefs: AppPreferences) {
@@ -52,16 +54,18 @@ struct SearchView: View {
                         onboardingCard
                             .transition(.opacity.combined(with: .move(edge: .top)))
                     }
-                    searchControls
                     resultsArea
                 }
                 .animation(.easeInOut(duration: 0.22), value: showsOnboarding)
                 .padding(.horizontal, AppMetrics.screenPadding)
                 .padding(.top, 8)
-                .padding(.bottom, 32)
+                .padding(.bottom, 24)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                searchIsland
+            }
             .background(colors.background.ignoresSafeArea())
             .navigationTitle("Найти автобус")
             .navigationBarTitleDisplayMode(.large)
@@ -70,7 +74,7 @@ struct SearchView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        isSearchFieldFocused = false
+                        collapseIsland()
                         prefs.completeOnboarding()
                         showSettings = true
                     } label: {
@@ -86,6 +90,13 @@ struct SearchView: View {
             }
             .navigationDestination(for: Bus.self) { bus in
                 SeatMapView(bus: bus)
+            }
+            .onChange(of: isSearchFieldFocused) { _, focused in
+                // Клавиатура скрыта (например, прокруткой) — сворачиваем островок,
+                // если нет сообщения валидации, которое нужно показать.
+                if !focused && isIslandExpanded && validationMessage == nil {
+                    collapseIsland(clearValidation: false)
+                }
             }
         }
         .tint(colors.primary)
@@ -124,7 +135,7 @@ struct SearchView: View {
             }
 
             Button {
-                isSearchFieldFocused = false
+                collapseIsland()
                 prefs.completeOnboarding()
             } label: {
                 Text("Понятно")
@@ -149,15 +160,146 @@ struct SearchView: View {
         .shadow(color: colors.cardShadow, radius: 8, x: 0, y: 2)
     }
 
-    // MARK: Форма поиска
+    // MARK: Плавающий «островок» поиска
 
-    private var searchControls: some View {
-        VStack(alignment: .leading, spacing: AppMetrics.itemSpacing) {
-            modePicker
+    /// Плавающая панель поиска внизу экрана: в свёрнутом виде — компактная капсула
+    /// с режимом, запросом и круглой кнопкой «Найти», при нажатии разворачивается
+    /// в полную форму (переключатель режима, поле с валидацией и кнопка «Найти»).
+    private var searchIsland: some View {
+        let shape = RoundedRectangle(
+            cornerRadius: isIslandExpanded ? AppMetrics.cardCornerRadius : 30,
+            style: .continuous
+        )
+
+        return VStack(alignment: .leading, spacing: 12) {
+            if isIslandExpanded {
+                expandedIslandContent
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            } else {
+                collapsedIslandContent
+                    .transition(.opacity)
+            }
+        }
+        .padding(isIslandExpanded ? 16 : 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(shape.fill(colors.surface))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(colors.onSurfaceVariant.opacity(0.12), lineWidth: 1))
+        .shadow(color: Color.black.opacity(colors.scheme == .dark ? 0.45 : 0.16), radius: 18, x: 0, y: 8)
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: isIslandExpanded)
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+    }
+
+    /// Свёрнутый островок: иконка, режим и запрос, круглая кнопка «Найти».
+    private var collapsedIslandContent: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(colors.primary.opacity(0.12))
+                    .frame(width: 44, height: 44)
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(colors.primary)
+            }
+            .accessibilityHidden(true)
+
+            Button {
+                expandIsland()
+            } label: {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(mode.title)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(colors.onSurfaceVariant)
+                    Text(query.isEmpty ? mode.placeholder : query)
+                        .font(AppTypography.bodyLarge)
+                        .foregroundStyle(query.isEmpty ? colors.onSurfaceVariant : colors.onBackground)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Поиск")
+            .accessibilityValue(query.isEmpty ? mode.placeholder : query)
+            .accessibilityHint("Развернуть форму поиска")
+
+            Button {
+                performSearch()
+            } label: {
+                ZStack {
+                    Circle()
+                        .fill(colors.primary)
+                        .frame(width: 44, height: 44)
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(colors.onPrimary)
+                }
+                .contentShape(Circle())
+            }
+            .buttonStyle(PressableButtonStyle())
+            .accessibilityLabel("Найти")
+        }
+    }
+
+    /// Развёрнутый островок: переключатель режима, поле с валидацией и кнопка «Найти».
+    private var expandedIslandContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                modePicker
+                    .frame(maxWidth: .infinity)
+
+                Button {
+                    collapseIsland()
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(colors.onSurfaceVariant)
+                        .frame(width: 44, height: 44)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(colors.surfaceContainer)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(PressableButtonStyle())
+                .accessibilityLabel("Свернуть поиск")
+            }
             searchFieldWithValidation
             findButton
         }
     }
+
+    /// Разворачивает островок и ставит фокус в поле поиска.
+    private func expandIsland() {
+        guard !isIslandExpanded else {
+            isSearchFieldFocused = true
+            return
+        }
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            isIslandExpanded = true
+        }
+        // Поле появляется в иерархии только после разворачивания — фокус ставим следующим тиком.
+        DispatchQueue.main.async {
+            isSearchFieldFocused = true
+        }
+    }
+
+    /// Сворачивает островок обратно в компактную капсулу и прячет клавиатуру.
+    private func collapseIsland(clearValidation: Bool = true) {
+        isSearchFieldFocused = false
+        if clearValidation {
+            validationMessage = nil
+        }
+        guard isIslandExpanded else { return }
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            isIslandExpanded = false
+        }
+    }
+
+    // MARK: Форма поиска
 
     /// Сегментированный переключатель в стиле Material 3.
     private var modePicker: some View {
@@ -574,7 +716,7 @@ struct SearchView: View {
             results = []
             didSearch = false
             validationMessage = mode.emptyMessage
-            isSearchFieldFocused = true
+            expandIsland()
             return
         }
 
@@ -590,7 +732,7 @@ struct SearchView: View {
 
         results = matches
         didSearch = true
-        isSearchFieldFocused = false
+        collapseIsland(clearValidation: false)
 
         if !matches.isEmpty {
             prefs.addRecentQuery(mode: mode, query: trimmedQuery)
@@ -602,14 +744,14 @@ struct SearchView: View {
     }
 
     private func open(_ bus: Bus) {
-        isSearchFieldFocused = false
+        collapseIsland()
         prefs.addRecentBus(id: bus.id)
         path.append(bus)
     }
 
     /// Подставляет недавний запрос, переключает режим и сразу выполняет поиск.
     private func applyRecent(_ item: RecentQuery) {
-        isSearchFieldFocused = false
+        collapseIsland(clearValidation: false)
         mode = item.mode
         query = item.query
         results = []

@@ -1,6 +1,8 @@
 package com.example.busseats.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -43,6 +45,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -54,6 +57,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
@@ -62,12 +66,14 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.busseats.AppMetrics
 import com.example.busseats.AppPreferences
 import com.example.busseats.AppTypography
@@ -104,6 +110,8 @@ fun SearchScreen(
     val focusRequester = remember { FocusRequester() }
     var focusRequestId by remember { mutableIntStateOf(0) }
     var isSearchFieldFocused by remember { mutableStateOf(false) }
+    // Развёрнут ли нижний «островок» поиска в полную форму.
+    var isIslandExpanded by rememberSaveable { mutableStateOf(false) }
 
     val validationMessage = state.validationMessage
 
@@ -123,7 +131,7 @@ fun SearchScreen(
         label = "fieldBorderWidth",
     )
 
-    // Фокус и клавиатура при попытке поиска с пустым полем.
+    // Фокус и клавиатура: при разворачивании островка и при попытке поиска с пустым полем.
     LaunchedEffect(focusRequestId) {
         if (focusRequestId > 0) {
             focusRequester.requestFocus()
@@ -135,118 +143,385 @@ fun SearchScreen(
         state.resultIds.mapNotNull { id -> store.buses.firstOrNull { it.id == id } }
     }
 
+    // Сворачивает островок в компактную капсулу, прячет клавиатуру и (по умолчанию) сообщение валидации.
+    fun collapseIsland(clearValidation: Boolean = true) {
+        if (clearValidation) state.clearValidation()
+        focusManager.clearFocus()
+        keyboard?.hide()
+        isIslandExpanded = false
+    }
+
+    // Разворачивает островок в полную форму и ставит фокус в поле поиска.
+    fun expandIsland() {
+        isIslandExpanded = true
+        focusRequestId += 1
+    }
+
     // Выполняет поиск и открывает схему, если найден ровно один автобус.
     fun performSearch() {
         val singleMatch = state.submit(store)
 
         if (state.validationMessage != null) {
-            focusRequestId += 1
+            // Пустой запрос: показываем сообщение валидации и разворачиваем форму.
+            expandIsland()
             return
         }
 
-        focusManager.clearFocus()
-        keyboard?.hide()
+        collapseIsland(clearValidation = false)
 
         if (state.resultIds.isNotEmpty()) {
             prefs.addRecentQuery(mode = state.mode, query = state.query.trim())
         }
 
         if (singleMatch != null) {
-            isSearchFieldFocused = false
             onOpenBus(singleMatch)
         }
     }
 
     // Подставляет недавний запрос, переключает режим и сразу выполняет поиск.
     fun applyRecentQuery(item: RecentQuery) {
-        isSearchFieldFocused = false
+        collapseIsland(clearValidation = false)
         state.applyQuery(item.mode, item.query)
         performSearch()
     }
 
-    Column(
+    // Системная кнопка «Назад» сначала сворачивает развёрнутый островок.
+    BackHandler(enabled = isIslandExpanded) {
+        collapseIsland()
+    }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.background)
-            .windowInsetsPadding(WindowInsets.statusBars)
-            .imePadding()
-            .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = AppMetrics.screenPadding)
-            .padding(top = 8.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(AppMetrics.sectionSpacing),
+            .background(colors.background),
     ) {
-        // Заголовок экрана и иконка настроек в правом верхнем углу.
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = AppMetrics.screenPadding)
+                // Запас снизу, чтобы нижний «островок» не перекрывал последние карточки.
+                .padding(top = 8.dp, bottom = 112.dp),
+            verticalArrangement = Arrangement.spacedBy(AppMetrics.sectionSpacing),
+        ) {
+            // Заголовок экрана и иконка настроек в правом верхнем углу.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Найти автобус",
+                    style = AppTypography.headlineMedium,
+                    color = colors.onBackground,
+                    modifier = Modifier.weight(1f),
+                )
+
+                IconButton(
+                    onClick = {
+                        collapseIsland()
+                        prefs.completeOnboarding()
+                        onOpenSettings()
+                    },
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_settings),
+                        contentDescription = "Настройки",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
+
+            if (showOnboarding) {
+                OnboardingCard(onDismiss = { prefs.completeOnboarding() })
+            }
+
+            ResultsArea(
+                store = store,
+                prefs = prefs,
+                state = state,
+                results = results,
+                onOpenBus = onOpenBus,
+                onApplyRecentQuery = { item -> applyRecentQuery(item) },
+                onRetryLoad = { store.load() },
+            )
+        }
+
+        // Плавающий «островок» поиска внизу экрана.
+        SearchIsland(
+            expanded = isIslandExpanded,
+            mode = state.mode,
+            query = state.query,
+            validationMessage = validationMessage,
+            isFieldFocused = isSearchFieldFocused,
+            borderColor = borderColor,
+            borderWidth = borderWidth,
+            focusRequester = focusRequester,
+            onExpand = { expandIsland() },
+            onCollapse = { collapseIsland() },
+            onSelectMode = { newMode -> state.selectMode(newMode) },
+            onValueChange = { newValue -> state.updateQuery(newValue) },
+            onClear = { state.clearQuery() },
+            onSearch = { performSearch() },
+            onFocusChanged = { focused ->
+                val wasFocused = isSearchFieldFocused
+                isSearchFieldFocused = focused
+                // Фокус ушёл (например, клавиатура скрыта) — сворачиваем островок,
+                // если нет сообщения валидации, которое нужно показать.
+                if (wasFocused && !focused && isIslandExpanded && state.validationMessage == null) {
+                    collapseIsland(clearValidation = false)
+                }
+            },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 12.dp)
+                .padding(top = 6.dp, bottom = 8.dp),
+        )
+    }
+}
+
+// MARK: - Плавающий «островок» поиска
+
+/**
+ * Плавающая панель поиска внизу экрана: в свёрнутом виде — компактная капсула
+ * с режимом, запросом и круглой кнопкой «Найти», при нажатии разворачивается
+ * в полную форму (переключатель режима, поле с валидацией и кнопка «Найти»).
+ */
+@Composable
+private fun SearchIsland(
+    expanded: Boolean,
+    mode: SearchMode,
+    query: String,
+    validationMessage: String?,
+    isFieldFocused: Boolean,
+    borderColor: Color,
+    borderWidth: Dp,
+    focusRequester: FocusRequester,
+    onExpand: () -> Unit,
+    onCollapse: () -> Unit,
+    onSelectMode: (SearchMode) -> Unit,
+    onValueChange: (String) -> Unit,
+    onClear: () -> Unit,
+    onSearch: () -> Unit,
+    onFocusChanged: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalAppColors.current
+    val isDark = colors.background.luminance() < 0.5f
+    val shape = RoundedCornerShape(if (expanded) AppMetrics.cardCornerRadius else 30.dp)
+    val shadowColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.16f)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize()
+            .shadow(
+                elevation = 18.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = shadowColor,
+                spotColor = shadowColor,
+            )
+            .clip(shape)
+            .background(colors.surface)
+            .border(1.dp, colors.onSurfaceVariant.copy(alpha = 0.12f), shape)
+            .padding(if (expanded) 16.dp else 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (expanded) {
+            ExpandedIslandContent(
+                mode = mode,
+                query = query,
+                validationMessage = validationMessage,
+                isFieldFocused = isFieldFocused,
+                borderColor = borderColor,
+                borderWidth = borderWidth,
+                focusRequester = focusRequester,
+                onCollapse = onCollapse,
+                onSelectMode = onSelectMode,
+                onValueChange = onValueChange,
+                onClear = onClear,
+                onSearch = onSearch,
+                onFocusChanged = onFocusChanged,
+            )
+        } else {
+            CollapsedIslandContent(
+                mode = mode,
+                query = query,
+                onExpand = onExpand,
+                onSearch = onSearch,
+            )
+        }
+    }
+}
+
+/// Свёрнутый островок: иконка лупы, режим и запрос, круглая кнопка «Найти».
+@Composable
+private fun CollapsedIslandContent(
+    mode: SearchMode,
+    query: String,
+    onExpand: () -> Unit,
+    onSearch: () -> Unit,
+) {
+    val colors = LocalAppColors.current
+    val openInteraction = remember { MutableInteractionSource() }
+    val searchInteraction = remember { MutableInteractionSource() }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(colors.primary.copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_search),
+                contentDescription = null,
+                tint = colors.primary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+
+        // Режим и текущий запрос: нажатие разворачивает форму поиска.
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(
+                    interactionSource = openInteraction,
+                    indication = null,
+                    role = Role.Button,
+                    onClickLabel = "Развернуть форму поиска",
+                    onClick = onExpand,
+                )
+                .padding(vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = mode.title,
+                style = AppTypography.bodyMedium.copy(
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = colors.onSurfaceVariant,
+            )
+            Text(
+                text = query.ifEmpty { mode.placeholder },
+                style = AppTypography.bodyLarge,
+                color = if (query.isEmpty()) colors.onSurfaceVariant else colors.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        // Круглая кнопка «Найти».
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .pressable(
+                    interactionSource = searchInteraction,
+                    onClick = onSearch,
+                    onClickLabel = "Найти",
+                )
+                .clip(CircleShape)
+                .background(colors.primary),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_search),
+                contentDescription = "Найти",
+                tint = colors.onPrimary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+/// Развёрнутый островок: переключатель режима, кнопка сворачивания, поле с валидацией и «Найти».
+@Composable
+private fun ExpandedIslandContent(
+    mode: SearchMode,
+    query: String,
+    validationMessage: String?,
+    isFieldFocused: Boolean,
+    borderColor: Color,
+    borderWidth: Dp,
+    focusRequester: FocusRequester,
+    onCollapse: () -> Unit,
+    onSelectMode: (SearchMode) -> Unit,
+    onValueChange: (String) -> Unit,
+    onClear: () -> Unit,
+    onSearch: () -> Unit,
+    onFocusChanged: (Boolean) -> Unit,
+) {
+    val colors = LocalAppColors.current
+    val collapseInteraction = remember { MutableInteractionSource() }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = "Найти автобус",
-                style = AppTypography.headlineMedium,
-                color = colors.onBackground,
+            ModePicker(
+                selectedMode = mode,
+                onSelectMode = onSelectMode,
                 modifier = Modifier.weight(1f),
             )
 
-            IconButton(
-                onClick = {
-                    prefs.completeOnboarding()
-                    onOpenSettings()
-                },
-                modifier = Modifier.size(48.dp),
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .pressable(
+                        interactionSource = collapseInteraction,
+                        onClick = onCollapse,
+                        onClickLabel = "Свернуть поиск",
+                    )
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surfaceContainer),
+                contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    painter = painterResource(R.drawable.ic_settings),
-                    contentDescription = "Настройки",
+                    painter = painterResource(R.drawable.ic_chevron_down),
+                    contentDescription = "Свернуть поиск",
                     tint = colors.onSurfaceVariant,
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(22.dp),
                 )
             }
         }
 
-        if (showOnboarding) {
-            OnboardingCard(onDismiss = { prefs.completeOnboarding() })
-        }
+        SearchFieldWithValidation(
+            value = query,
+            placeholder = mode.placeholder,
+            validationMessage = validationMessage,
+            isFocused = isFieldFocused,
+            onFocusChanged = onFocusChanged,
+            onValueChange = onValueChange,
+            onClear = onClear,
+            onSubmit = onSearch,
+            borderColor = borderColor,
+            borderWidth = borderWidth,
+            focusRequester = focusRequester,
+        )
 
-        Column(verticalArrangement = Arrangement.spacedBy(AppMetrics.itemSpacing)) {
-            ModePicker(
-                selectedMode = state.mode,
-                onSelectMode = { newMode -> state.selectMode(newMode) },
-            )
-
-            SearchFieldWithValidation(
-                value = state.query,
-                placeholder = state.mode.placeholder,
-                validationMessage = validationMessage,
-                isFocused = isSearchFieldFocused,
-                onFocusChanged = { isSearchFieldFocused = it },
-                onValueChange = { newValue -> state.updateQuery(newValue) },
-                onClear = {
-                    isSearchFieldFocused = false
-                    state.clearQuery()
-                },
-                onSubmit = { performSearch() },
-                borderColor = borderColor,
-                borderWidth = borderWidth,
-                focusRequester = focusRequester,
-            )
-
-            PrimaryButton(
-                text = "Найти",
-                onClick = { performSearch() },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-
-        ResultsArea(
-            store = store,
-            prefs = prefs,
-            state = state,
-            results = results,
-            onOpenBus = onOpenBus,
-            onApplyRecentQuery = { item -> applyRecentQuery(item) },
-            onRetryLoad = { store.load() },
+        PrimaryButton(
+            text = "Найти",
+            onClick = onSearch,
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 }

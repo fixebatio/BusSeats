@@ -1,15 +1,18 @@
 package com.example.busseats.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -34,21 +37,32 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.busseats.AccentPalette
+import com.example.busseats.AccentColor
 import com.example.busseats.AppMetrics
 import com.example.busseats.AppPreferences
 import com.example.busseats.AppTheme
@@ -56,8 +70,15 @@ import com.example.busseats.AppTypography
 import com.example.busseats.BusIconBadge
 import com.example.busseats.LocalAppColors
 import com.example.busseats.R
+import com.example.busseats.appColorsFor
 import com.example.busseats.data.BusStore
 import com.example.busseats.model.Bus
+import com.example.busseats.toHexString
+import java.util.Locale
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /// Ссылка на Telegram автора приложения (раздел «О приложении»).
 private const val TELEGRAM_URL = "https://t.me/fixebatuo"
@@ -131,9 +152,9 @@ fun SettingsScreen(
         ) {
             themeSection(selectedTheme = selectedTheme, onSelectTheme = { prefs.selectTheme(it) })
 
-            paletteSection(
-                selectedPalette = prefs.palette,
-                onSelectPalette = { prefs.selectPalette(it) },
+            accentSection(
+                accentHue = prefs.accentHue,
+                onAccentHueChange = { hue -> prefs.selectAccentHue(hue) },
             )
 
             catalogSection(
@@ -222,14 +243,18 @@ private fun ColumnScope.themeSection(
 
 // MARK: - Раздел «Цветовая схема»
 
-/// Выбор цветовой схемы (акцента): меняет основной цвет, фон, карточки и надписи.
+/// Размеры цветового круга: кольцо, ширина кольца и маркер выбранного оттенка.
+private val WheelSize = 236.dp
+private val WheelRingWidth = 30.dp
+private val WheelMarkerSize = 36.dp
+
+/// Выбор акцента цветовым кругом: любой оттенок, палитра подстраивается сразу.
 @Composable
-private fun ColumnScope.paletteSection(
-    selectedPalette: AccentPalette,
-    onSelectPalette: (AccentPalette) -> Unit,
+private fun ColumnScope.accentSection(
+    accentHue: Float,
+    onAccentHueChange: (Float) -> Unit,
 ) {
     val colors = LocalAppColors.current
-    val darkPreview = colors.background.luminance() < 0.5f
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -237,30 +262,15 @@ private fun ColumnScope.paletteSection(
     ) {
         SectionTitle("Цветовая схема")
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            AccentPalette.entries.chunked(2).forEach { pair ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    pair.forEach { palette ->
-                        PaletteOption(
-                            palette = palette,
-                            selected = palette == selectedPalette,
-                            darkPreview = darkPreview,
-                            onClick = { onSelectPalette(palette) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    if (pair.size == 1) {
-                        Spacer(Modifier.weight(1f))
-                    }
-                }
-            }
+        SettingsCard {
+            AccentColorWheelCard(
+                hue = accentHue,
+                onHueChange = onAccentHueChange,
+            )
         }
 
         Text(
-            text = "Меняет основной цвет, фон, карточки и цвет надписей. Выбор сохраняется на телефоне.",
+            text = "Проведите пальцем по кругу и выберите любой акцент. Вместе с ним подстраиваются фон, карточки и цвет надписей. Выбор сохраняется на телефоне.",
             style = AppTypography.bodyMedium,
             color = colors.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 4.dp),
@@ -268,73 +278,201 @@ private fun ColumnScope.paletteSection(
     }
 }
 
-/// Кнопка выбора цветовой схемы: миниатюра палитры, название и галочка у выбранной.
+/// Карточка выбора акцента: цветовое кольцо с маркером и живое превью палитры.
 @Composable
-private fun PaletteOption(
-    palette: AccentPalette,
-    selected: Boolean,
-    darkPreview: Boolean,
-    onClick: () -> Unit,
+private fun AccentColorWheelCard(
+    hue: Float,
+    onHueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val normalizedHue = AccentColor.normalized(hue)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        AccentColorWheel(
+            hue = normalizedHue,
+            onHueChange = onHueChange,
+            modifier = Modifier.size(WheelSize),
+        )
+        PalettePreview(hue = normalizedHue)
+    }
+}
+
+/// Цветовое кольцо (красный сверху, дальше по часовой стрелке) с маркером оттенка.
+/// Оттенок меняется и при касании, и при перетаскивании пальца по кольцу.
+@Composable
+private fun AccentColorWheel(
+    hue: Float,
+    onHueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val currentOnHueChange by rememberUpdatedState(onHueChange)
+    val title = AccentColor.title(hue)
+    val ringWidthPx = with(LocalDensity.current) { WheelRingWidth.toPx() }
+    val markerRadiusPx = with(LocalDensity.current) { WheelMarkerSize.toPx() / 2f }
+    val innerMarkerRadiusPx = with(LocalDensity.current) { (WheelMarkerSize - 12.dp).toPx() / 2f }
+
+    Canvas(
+        modifier = modifier
+            .semantics {
+                contentDescription = "Цветовой круг"
+                stateDescription = "$title, оттенок ${hue.roundToInt()}°"
+                customActions = listOf(
+                    CustomAccessibilityAction("Следующий оттенок") {
+                        currentOnHueChange(AccentColor.normalized(hue + 10f))
+                        true
+                    },
+                    CustomAccessibilityAction("Предыдущий оттенок") {
+                        currentOnHueChange(AccentColor.normalized(hue - 10f))
+                        true
+                    },
+                )
+            }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    updateHueFromPoint(down.position, center) { currentOnHueChange(it) }
+                    down.consume()
+                    drag(down.id) { change ->
+                        updateHueFromPoint(change.position, center) { currentOnHueChange(it) }
+                        change.consume()
+                    }
+                }
+            },
+    ) {
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val radius = (size.minDimension - ringWidthPx) / 2f
+
+        // Кольцо из цветных сегментов: красный сверху, дальше по часовой стрелке.
+        val segments = 180
+        val step = 360f / segments
+        for (index in 0 until segments) {
+            val segmentHue = index * step
+            drawArc(
+                color = AccentColor.wheelColor(segmentHue),
+                startAngle = segmentHue - 90f - 0.9f,
+                sweepAngle = step + 1.8f,
+                useCenter = false,
+                topLeft = Offset(center.x - radius, center.y - radius),
+                size = Size(radius * 2f, radius * 2f),
+                style = Stroke(width = ringWidthPx + 1.5f, cap = StrokeCap.Butt),
+            )
+        }
+
+        // Маркер выбранного оттенка: лёгкая тень, белый ободок и цветной центр.
+        val angle = Math.toRadians((hue - 90f).toDouble())
+        val marker = Offset(
+            x = center.x + radius * cos(angle).toFloat(),
+            y = center.y + radius * sin(angle).toFloat(),
+        )
+        drawCircle(
+            color = Color.Black.copy(alpha = 0.28f),
+            radius = markerRadiusPx,
+            center = marker + Offset(0f, 2f),
+        )
+        drawCircle(color = Color.White, radius = markerRadiusPx, center = marker)
+        drawCircle(
+            color = AccentColor.wheelColor(hue),
+            radius = innerMarkerRadiusPx,
+            center = marker,
+        )
+    }
+}
+
+/// Переводит точку касания в оттенок: 0° — сверху, дальше по часовой стрелке.
+private fun updateHueFromPoint(
+    point: Offset,
+    center: Offset,
+    onHueChange: (Float) -> Unit,
+) {
+    val dx = point.x - center.x
+    val dy = point.y - center.y
+    // Совсем рядом с центром направление не определить — не дёргаем оттенок.
+    if (dx * dx + dy * dy < 25f) return
+    val degrees = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+    onHueChange(AccentColor.normalized(degrees + 90f))
+}
+
+/// Живое превью палитры: мини-макет экрана, название оттенка и HEX основного цвета.
+@Composable
+private fun PalettePreview(hue: Float) {
     val colors = LocalAppColors.current
-    val (previewBackground, previewAccent, _) = palette.previewColors(darkPreview)
-    val shape = RoundedCornerShape(16.dp)
+    val isDark = colors.background.luminance() < 0.5f
+    val isAmoled = isDark && colors.background == Color.Black
+    val sample = appColorsFor(hue = hue, darkTheme = isDark, amoled = isAmoled)
+    val title = AccentColor.title(hue)
 
     Row(
-        modifier = modifier
-            .clip(shape)
-            .background(
-                if (selected) colors.primary.copy(alpha = 0.10f) else colors.surfaceContainer.copy(alpha = 0.7f)
-            )
-            .border(
-                width = if (selected) 1.5.dp else 1.dp,
-                color = if (selected) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.14f),
-                shape = shape,
-            )
-            .clickable(
-                role = Role.RadioButton,
-                onClickLabel = "Выбрать цветовую схему ${palette.title}",
-                onClick = onClick,
-            )
-            .semantics { this.selected = selected }
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.surfaceContainer.copy(alpha = 0.7f))
+            .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // Мини-макет экрана: фон, карточка и кружок акцента.
         Box(
             modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(previewBackground)
-                .border(1.dp, colors.onSurfaceVariant.copy(alpha = 0.2f), RoundedCornerShape(8.dp)),
+                .size(width = 56.dp, height = 44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(sample.background)
+                .border(1.dp, colors.onSurfaceVariant.copy(alpha = 0.22f), RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Box(
                 modifier = Modifier
-                    .size(18.dp)
-                    .clip(CircleShape)
-                    .background(previewAccent),
-            )
+                    .size(width = 36.dp, height = 28.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(sample.surface),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(14.dp)
+                        .clip(CircleShape)
+                        .background(sample.primary),
+                )
+            }
         }
 
-        Text(
-            text = palette.title,
-            style = AppTypography.labelLarge,
-            color = if (selected) colors.primary else colors.onBackground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        Column(
             modifier = Modifier.weight(1f),
-        )
-
-        if (selected) {
-            Icon(
-                painter = painterResource(R.drawable.ic_check),
-                contentDescription = "Выбрано",
-                tint = colors.primary,
-                modifier = Modifier.size(18.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = "Акцент: $title",
+                style = AppTypography.titleMedium,
+                color = colors.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = String.format(
+                    Locale.US,
+                    "Оттенок %d° · %s",
+                    hue.roundToInt(),
+                    sample.primary.toHexString(),
+                ),
+                style = AppTypography.bodyMedium,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
             )
         }
+
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(sample.primary)
+                .border(1.dp, colors.onSurfaceVariant.copy(alpha = 0.2f), CircleShape),
+        )
     }
 }
 

@@ -59,6 +59,11 @@ class SearchState(
         validationMessage = null
     }
 
+    /// Сбрасывает сообщение валидации (например, при сворачивании формы поиска).
+    fun clearValidation() {
+        validationMessage = null
+    }
+
     /// Очищает поле запроса и результаты поиска.
     fun clearQuery() {
         query = ""

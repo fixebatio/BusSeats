@@ -2,6 +2,7 @@ package com.example.busseats
 
 import android.content.Context
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.example.busseats.model.SearchMode
@@ -34,7 +35,7 @@ data class RecentQuery(
     val query: String,
 )
 
-/// Настройки приложения: тема, цветовая схема, история поиска, недавние автобусы
+/// Настройки приложения: тема, акцент, история поиска, недавние автобусы
 /// и показ подсказки-онбординга. Сохраняются в SharedPreferences на телефоне.
 class AppPreferences(context: Context) {
     private val prefs = context.applicationContext
@@ -44,8 +45,8 @@ class AppPreferences(context: Context) {
     var theme by mutableStateOf(AppTheme.fromId(prefs.getString(KEY_THEME, null)))
         private set
 
-    /// Выбранная цветовая схема (акцент, фон и надписи).
-    var palette by mutableStateOf(AccentPalette.fromId(prefs.getString(KEY_PALETTE, null)))
+    /// Оттенок акцентного цвета на цветовом круге (0…360°).
+    var accentHue by mutableFloatStateOf(loadAccentHue())
         private set
 
     /// Последние успешные поисковые запросы (сверху — самые свежие).
@@ -67,11 +68,39 @@ class AppPreferences(context: Context) {
         prefs.edit().putString(KEY_THEME, newTheme.id).apply()
     }
 
-    /// Меняет цветовую схему и сразу сохраняет выбор на телефоне.
-    fun selectPalette(newPalette: AccentPalette) {
-        if (palette == newPalette) return
-        palette = newPalette
-        prefs.edit().putString(KEY_PALETTE, newPalette.id).apply()
+    /// Меняет оттенок акцента и сразу сохраняет выбор на телефоне.
+    fun selectAccentHue(hue: Float) {
+        val normalized = AccentColor.normalized(hue)
+        if (accentHue == normalized) return
+        accentHue = normalized
+        prefs.edit().putFloat(KEY_ACCENT_HUE, normalized).apply()
+    }
+
+    /// Загружает оттенок акцента; прежние 6 цветовых схем переносятся в ближайший оттенок.
+    private fun loadAccentHue(): Float {
+        if (prefs.contains(KEY_ACCENT_HUE)) {
+            return AccentColor.normalized(prefs.getFloat(KEY_ACCENT_HUE, AccentColor.DEFAULT_HUE))
+        }
+        val legacyId = prefs.getString(KEY_LEGACY_PALETTE, null)
+        if (legacyId != null) {
+            val hue = legacyHue(legacyId)
+            prefs.edit()
+                .remove(KEY_LEGACY_PALETTE)
+                .putFloat(KEY_ACCENT_HUE, hue)
+                .apply()
+            return hue
+        }
+        return AccentColor.DEFAULT_HUE
+    }
+
+    /// Оттенок для прежних именованных схем: blue, green, teal, violet, orange, rose.
+    private fun legacyHue(id: String): Float = when (id) {
+        "green" -> 133f
+        "teal" -> 173f
+        "violet" -> 255f
+        "orange" -> 28f
+        "rose" -> 340f
+        else -> AccentColor.DEFAULT_HUE
     }
 
     /// Запоминает успешный поисковый запрос (без повторов, последние сверху).
@@ -178,7 +207,8 @@ class AppPreferences(context: Context) {
     private companion object {
         const val FILE_NAME = "busseats_settings"
         const val KEY_THEME = "theme"
-        const val KEY_PALETTE = "palette"
+        const val KEY_ACCENT_HUE = "accent_hue"
+        const val KEY_LEGACY_PALETTE = "palette"
         const val KEY_RECENT_QUERIES = "recent_queries"
         const val KEY_RECENT_BUSES = "recent_buses"
         const val KEY_ONBOARDING_SEEN = "onboarding_seen"

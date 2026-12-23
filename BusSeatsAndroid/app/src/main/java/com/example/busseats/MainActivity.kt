@@ -37,7 +37,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             // Тема берётся из настроек («Системная», «Светлая», «Тёмная», «AMOLED»).
             val selectedTheme = prefs.theme
-            val selectedPalette = prefs.palette
+            val accentHue = prefs.accentHue
             val darkTheme = forcedDarkTheme ?: selectedTheme.isDark(isSystemInDarkTheme())
             val amoled = forcedDarkTheme == null && selectedTheme == AppTheme.Amoled
 
@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
                 controller.isAppearanceLightNavigationBars = !darkTheme
             }
 
-            BusSeatsTheme(darkTheme = darkTheme, amoled = amoled, palette = selectedPalette) {
+            BusSeatsTheme(darkTheme = darkTheme, amoled = amoled, accentHue = accentHue) {
                 BusSeatsApp(store = store, prefs = prefs, scenario = scenario)
             }
         }
