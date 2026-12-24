@@ -1,5 +1,7 @@
 import Foundation
 import SwiftUI
+import CoreTransferable
+import UniformTypeIdentifiers
 
 /// Ссылка на Telegram автора приложения (раздел «О приложении»).
 private let telegramURL = URL(string: "https://t.me/fixebatuo")!
@@ -44,6 +46,9 @@ struct SettingsView: View {
 
     @State private var path: [SettingsRoute] = []
     @State private var pendingDelete: Bus?
+    @State private var importSession: TransferImportSession?
+    @State private var transferNotice: TransferNotice?
+    @State private var isPickingTransferFile = false
 
     init(store: BusStore, prefs: AppPreferences) {
         _store = ObservedObject(wrappedValue: store)
@@ -76,6 +81,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: AppMetrics.sectionSpacing) {
                     themeSection
                     catalogSection
+                    transferSection
                     aboutSection
                 }
                 .padding(.horizontal, AppMetrics.screenPadding)
@@ -84,6 +90,27 @@ struct SettingsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .background(colors.background.ignoresSafeArea())
+            .fileImporter(
+                isPresented: $isPickingTransferFile,
+                allowedContentTypes: [.json],
+                allowsMultipleSelection: false
+            ) { result in
+                handleTransferFile(result)
+            }
+            .sheet(item: $importSession) { session in
+                TransferImportView(
+                    store: store,
+                    candidates: session.candidates,
+                    onClose: { importSession = nil }
+                )
+            }
+            .alert(item: $transferNotice) { notice in
+                Alert(
+                    title: Text(notice.title),
+                    message: Text(notice.message),
+                    dismissButton: .default(Text("Понятно"))
+                )
+            }
             .navigationTitle("Настройки")
             .navigationBarTitleDisplayMode(.large)
             .toolbarBackground(colors.background, for: .navigationBar)
@@ -299,6 +326,111 @@ struct SettingsView: View {
                         onDelete: { pendingDelete = bus }
                     )
                 }
+            }
+        }
+    }
+
+    // MARK: Передача данных
+
+    /// Имя файла для отправки: BusSeats-автобусы-ГГГГ-ММ-ДД.json.
+    private var transferFileName: String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return "BusSeats-автобусы-\(formatter.string(from: Date())).json"
+    }
+
+    private var transferSection: some View {
+        VStack(alignment: .leading, spacing: AppMetrics.itemSpacing) {
+            sectionTitle("Передача данных")
+
+            SettingsCard {
+                VStack(spacing: 0) {
+                    if let data = store.exportTransferData() {
+                        ShareLink(
+                            item: BusTransferDocument(data: data, fileName: transferFileName),
+                            preview: SharePreview("Автобусы BusSeats", image: Image(systemName: "bus.fill"))
+                        ) {
+                            TransferActionRow(
+                                systemImage: "square.and.arrow.up",
+                                title: "Поделиться файлом",
+                                subtitle: "Отправить свои автобусы другу"
+                            )
+                        }
+                        .buttonStyle(PressableButtonStyle())
+                        .accessibilityLabel("Поделиться файлом")
+                        .accessibilityHint("Отправить свои автобусы другу")
+                    } else {
+                        Button {
+                            transferNotice = TransferNotice(
+                                title: "Передача данных",
+                                message: "Пока нечего передать: добавьте свой автобус или измените схему существующего."
+                            )
+                        } label: {
+                            TransferActionRow(
+                                systemImage: "square.and.arrow.up",
+                                title: "Поделиться файлом",
+                                subtitle: "Отправить свои автобусы другу"
+                            )
+                        }
+                        .buttonStyle(PressableButtonStyle())
+                        .accessibilityLabel("Поделиться файлом")
+                        .accessibilityHint("Отправить свои автобусы другу")
+                    }
+
+                    Divider()
+                        .overlay(colors.onSurfaceVariant.opacity(0.16))
+                        .padding(.horizontal, 16)
+
+                    Button {
+                        isPickingTransferFile = true
+                    } label: {
+                        TransferActionRow(
+                            systemImage: "square.and.arrow.down",
+                            title: "Импортировать из файла",
+                            subtitle: "Выбрать нужные автобусы и подтвердить замену"
+                        )
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .accessibilityLabel("Импортировать из файла")
+                    .accessibilityHint("Выбрать нужные автобусы и подтвердить замену")
+                }
+            }
+
+            Text("Файл с вашими автобусами и изменёнными схемами можно передать через Telegram, WhatsApp или другим способом. Получатель откроет его в BusSeats и сам выберет, какие автобусы добавить.")
+                .font(AppTypography.bodyMedium)
+                .foregroundStyle(colors.onSurfaceVariant)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 4)
+        }
+    }
+
+    /// Читает выбранный файл и открывает лист выбора автобусов; ошибки показывает в окне-сообщении.
+    private func handleTransferFile(_ result: Result<[URL], Error>) {
+        switch result {
+        case .failure:
+            // Пользователь закрыл выбор файла — ничего не показываем.
+            break
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer {
+                if accessing { url.stopAccessingSecurityScopedResource() }
+            }
+            do {
+                let data = try Data(contentsOf: url)
+                let candidates = try store.analyzeTransfer(data)
+                importSession = TransferImportSession(candidates: candidates)
+            } catch let error as TransferError {
+                transferNotice = TransferNotice(
+                    title: "Не удалось импортировать",
+                    message: error.errorDescription ?? "Это не файл BusSeats или он повреждён."
+                )
+            } catch {
+                transferNotice = TransferNotice(
+                    title: "Не удалось импортировать",
+                    message: "Не получилось прочитать выбранный файл."
+                )
             }
         }
     }
@@ -692,5 +824,390 @@ private struct SettingsCard<Content: View>: View {
             )
             .clipShape(RoundedRectangle(cornerRadius: AppMetrics.cardCornerRadius, style: .continuous))
             .shadow(color: colors.cardShadow, radius: 8, x: 0, y: 2)
+    }
+}
+
+// MARK: - Передача данных
+
+/// Сообщение пользователю после экспорта, импорта или ошибки чтения файла.
+private struct TransferNotice: Identifiable {
+    let id = UUID()
+    let title: String
+    let message: String
+}
+
+/// Прочитанный файл: список автобусов для листа выбора.
+private struct TransferImportSession: Identifiable {
+    let id = UUID()
+    let candidates: [TransferCandidate]
+}
+
+/// Файл для системного меню «Поделиться»: JSON записывается во временную папку в момент отправки.
+struct BusTransferDocument: Transferable {
+    let data: Data
+    let fileName: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .json) { document in
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(document.fileName)
+            try document.data.write(to: url, options: .atomic)
+            return SentTransferredFile(url)
+        }
+    }
+}
+
+/// Строка действия в разделе «Передача данных»: иконка, название, подпись и стрелка.
+private struct TransferActionRow: View {
+    let systemImage: String
+    let title: String
+    let subtitle: String
+
+    @Environment(\.appColors) private var colors
+
+    var body: some View {
+        HStack(spacing: 16) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(colors.primary.opacity(0.12))
+                    .frame(width: 48, height: 48)
+                Image(systemName: systemImage)
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(colors.primary)
+            }
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(AppTypography.titleMedium)
+                    .foregroundStyle(colors.onBackground)
+                Text(subtitle)
+                    .font(AppTypography.bodyMedium)
+                    .foregroundStyle(colors.onSurfaceVariant)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 8)
+
+            Image(systemName: "chevron.right")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(colors.onSurfaceVariant)
+                .accessibilityHidden(true)
+        }
+        .padding(16)
+        .contentShape(Rectangle())
+    }
+}
+
+// MARK: - Лист импорта автобусов из файла
+
+/// Лист выбора автобусов из файла: новые можно отметить, для совпадающих —
+/// подтвердить замену схемы или оставить свою.
+private struct TransferImportView: View {
+    let store: BusStore
+    let candidates: [TransferCandidate]
+    let onClose: () -> Void
+
+    @Environment(\.appColors) private var colors
+
+    @State private var selectedNew: Set<Int>
+    @State private var replaceConflicts: Set<Int> = []
+    @State private var summaryMessage: String?
+
+    init(store: BusStore, candidates: [TransferCandidate], onClose: @escaping () -> Void) {
+        self.store = store
+        self.candidates = candidates
+        self.onClose = onClose
+        _selectedNew = State(initialValue: Set(candidates.filter { $0.isNew }.map(\.id)))
+    }
+
+    /// Отмеченные автобусы: новые — выбранные, совпадающие — те, где выбрана замена.
+    private var chosenBuses: [TransferBus] {
+        candidates.compactMap { candidate in
+            if candidate.isNew && selectedNew.contains(candidate.id) { return candidate.bus }
+            if candidate.isConflict && replaceConflicts.contains(candidate.id) { return candidate.bus }
+            return nil
+        }
+    }
+
+    private var summaryAlertBinding: Binding<Bool> {
+        Binding(
+            get: { summaryMessage != nil },
+            set: { newValue in
+                if !newValue { summaryMessage = nil }
+            }
+        )
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: AppMetrics.itemSpacing) {
+                    Text("В файле автобусов: \(candidates.count). Отметьте, какие добавить в справочник. Если автобус уже есть, схема не заменится без вашего подтверждения.")
+                        .font(AppTypography.bodyMedium)
+                        .foregroundStyle(colors.onSurfaceVariant)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 4)
+
+                    ForEach(candidates) { candidate in
+                        TransferCandidateCard(
+                            candidate: candidate,
+                            newSelected: selectedNew.contains(candidate.id),
+                            replaceSelected: replaceConflicts.contains(candidate.id),
+                            onToggleNew: { isOn in
+                                if isOn {
+                                    selectedNew.insert(candidate.id)
+                                } else {
+                                    selectedNew.remove(candidate.id)
+                                }
+                            },
+                            onChooseReplace: { replaceConflicts.insert(candidate.id) },
+                            onChooseKeep: { replaceConflicts.remove(candidate.id) }
+                        )
+                    }
+
+                    Button(action: applySelection) {
+                        Text(chosenBuses.isEmpty ? "Выберите автобусы" : "Импортировать: \(chosenBuses.count)")
+                            .font(AppTypography.labelLarge)
+                            .foregroundStyle(colors.onPrimary)
+                            .frame(maxWidth: .infinity, minHeight: AppMetrics.buttonHeight, maxHeight: AppMetrics.buttonHeight)
+                            .background(
+                                RoundedRectangle(cornerRadius: AppMetrics.buttonCornerRadius, style: .continuous)
+                                    .fill(colors.primary.opacity(chosenBuses.isEmpty ? 0.38 : 1))
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: AppMetrics.buttonCornerRadius, style: .continuous))
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .disabled(chosenBuses.isEmpty)
+                    .padding(.top, 8)
+                    .accessibilityLabel(chosenBuses.isEmpty ? "Выберите автобусы" : "Импортировать автобусы: \(chosenBuses.count)")
+                }
+                .padding(.horizontal, AppMetrics.screenPadding)
+                .padding(.top, 8)
+                .padding(.bottom, 32)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .background(colors.background.ignoresSafeArea())
+            .navigationTitle("Автобусы из файла")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(colors.background, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Отмена") {
+                        onClose()
+                    }
+                    .font(AppTypography.labelLarge)
+                    .foregroundStyle(colors.primary)
+                }
+            }
+        }
+        .tint(colors.primary)
+        .alert("Импорт завершён", isPresented: summaryAlertBinding) {
+            Button("Понятно") {
+                summaryMessage = nil
+                onClose()
+            }
+        } message: {
+            Text(summaryMessage ?? "")
+        }
+    }
+
+    /// Применяет выбранные автобусы и показывает итог; лист закроется по кнопке «Понятно».
+    private func applySelection() {
+        let buses = chosenBuses
+        guard !buses.isEmpty else { return }
+        let summary = store.applyTransfer(buses)
+        summaryMessage = summary.message
+    }
+}
+
+/// Карточка автобуса из файла: новый, уже есть или совпадает по названию и номеру.
+private struct TransferCandidateCard: View {
+    let candidate: TransferCandidate
+    let newSelected: Bool
+    let replaceSelected: Bool
+    let onToggleNew: (Bool) -> Void
+    let onChooseReplace: () -> Void
+    let onChooseKeep: () -> Void
+
+    @Environment(\.appColors) private var colors
+
+    private var cardShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: AppMetrics.cardCornerRadius, style: .continuous)
+    }
+
+    var body: some View {
+        Group {
+            if candidate.isNew {
+                newContent
+            } else if candidate.isIdentical {
+                identicalContent
+            } else {
+                conflictContent
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardShape.fill(colors.surface))
+        .clipShape(cardShape)
+        .shadow(color: colors.cardShadow, radius: 8, x: 0, y: 2)
+    }
+
+    // MARK: Новый автобус
+
+    private var newContent: some View {
+        Button {
+            onToggleNew(!newSelected)
+        } label: {
+            HStack(spacing: 12) {
+                CheckBoxMark(checked: newSelected)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(candidate.bus.title)
+                        .font(AppTypography.titleMedium)
+                        .foregroundStyle(colors.onBackground)
+                        .lineLimit(1)
+                    Text("Мест: \(candidate.bus.seatCount)")
+                        .font(AppTypography.bodyMedium)
+                        .foregroundStyle(colors.onSurfaceVariant)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                StatusBadge(text: "Новый", color: colors.primary)
+            }
+            .padding(16)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableButtonStyle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(candidate.bus.title), мест: \(candidate.bus.seatCount), новый")
+        .accessibilityValue(newSelected ? "Выбран" : "Не выбран")
+        .accessibilityHint("Добавить в справочник")
+        .accessibilityAddTraits(newSelected ? [.isButton, .isSelected] : [.isButton])
+    }
+
+    // MARK: Уже есть с такой же схемой
+
+    private var identicalContent: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 22, weight: .medium))
+                .foregroundStyle(colors.onSurfaceVariant)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(candidate.bus.title)
+                    .font(AppTypography.titleMedium)
+                    .foregroundStyle(colors.onBackground)
+                    .lineLimit(1)
+                Text("Мест: \(candidate.bus.seatCount) · схема совпадает с вашей")
+                    .font(AppTypography.bodyMedium)
+                    .foregroundStyle(colors.onSurfaceVariant)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 8)
+
+            StatusBadge(text: "Уже есть", color: colors.onSurfaceVariant)
+        }
+        .padding(16)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(candidate.bus.title), мест: \(candidate.bus.seatCount), уже есть, схема совпадает")
+    }
+
+    // MARK: Совпадает по названию, но схема другая
+
+    private var conflictContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(candidate.bus.title)
+                        .font(AppTypography.titleMedium)
+                        .foregroundStyle(colors.onBackground)
+                        .lineLimit(1)
+                    Text("Мест: \(candidate.bus.seatCount) · у вас уже есть, но схема отличается")
+                        .font(AppTypography.bodyMedium)
+                        .foregroundStyle(colors.onSurfaceVariant)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 4)
+
+                StatusBadge(text: "Совпадает", color: colors.error)
+            }
+
+            HStack(spacing: 8) {
+                ChoiceChip(text: "Заменить мою", selected: replaceSelected, action: onChooseReplace)
+                ChoiceChip(text: "Оставить мою", selected: !replaceSelected, action: onChooseKeep)
+            }
+        }
+        .padding(16)
+    }
+}
+
+/// Квадратный флажок выбора автобуса.
+private struct CheckBoxMark: View {
+    let checked: Bool
+
+    @Environment(\.appColors) private var colors
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(checked ? colors.primary : Color.clear)
+                .frame(width: 24, height: 24)
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(checked ? colors.primary : colors.onSurfaceVariant, lineWidth: 2)
+                .frame(width: 24, height: 24)
+            if checked {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(colors.onPrimary)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Маленькая плашка статуса автобуса: «Новый», «Уже есть», «Совпадает».
+private struct StatusBadge: View {
+    let text: String
+    let color: Color
+
+    var body: some View {
+        Text(text)
+            .font(AppTypography.labelLarge)
+            .foregroundStyle(color)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(color.opacity(0.12))
+            )
+    }
+}
+
+/// Переключатель из двух вариантов для совпадающего автобуса.
+private struct ChoiceChip: View {
+    let text: String
+    let selected: Bool
+    let action: () -> Void
+
+    @Environment(\.appColors) private var colors
+
+    var body: some View {
+        Button(action: action) {
+            Text(text)
+                .font(AppTypography.labelLarge)
+                .foregroundStyle(selected ? colors.onPrimary : colors.onBackground)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, minHeight: 42)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(selected ? colors.primary : colors.surfaceContainer)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(PressableButtonStyle())
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 }

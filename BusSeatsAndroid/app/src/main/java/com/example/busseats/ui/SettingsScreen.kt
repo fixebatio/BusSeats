@@ -1,5 +1,11 @@
 package com.example.busseats.ui
 
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -50,6 +56,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
@@ -62,6 +69,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import com.example.busseats.AccentColor
 import com.example.busseats.AppMetrics
 import com.example.busseats.AppPreferences
@@ -72,8 +80,13 @@ import com.example.busseats.LocalAppColors
 import com.example.busseats.R
 import com.example.busseats.appColorsFor
 import com.example.busseats.data.BusStore
+import com.example.busseats.data.TransferCandidate
+import com.example.busseats.data.TransferFormatException
 import com.example.busseats.model.Bus
 import com.example.busseats.toHexString
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -103,10 +116,55 @@ fun SettingsScreen(
 ) {
     val colors = LocalAppColors.current
     val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
     var pendingDelete by remember { mutableStateOf<Bus?>(null) }
+    var pendingImport by remember { mutableStateOf<List<TransferCandidate>?>(null) }
+    var notice by remember { mutableStateOf<SettingsNotice?>(null) }
+
+    // Выбор файла с автобусами: содержимое проверяем сами, поэтому подходит любой файл.
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val text = try {
+                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            } catch (_: Exception) {
+                null
+            }
+            if (text == null) {
+                notice = SettingsNotice(
+                    title = "Не удалось импортировать",
+                    message = "Не получилось прочитать выбранный файл.",
+                )
+            } else {
+                try {
+                    pendingImport = store.analyzeTransfer(text)
+                } catch (e: TransferFormatException) {
+                    notice = SettingsNotice(
+                        title = "Не удалось импортировать",
+                        message = e.message ?: "Это не файл BusSeats или он повреждён.",
+                    )
+                }
+            }
+        }
+    }
 
     val selectedTheme = prefs.theme
     val myBuses = store.buses.filter { bus -> !store.isBuiltIn(bus.id) }
+
+    // Файл прочитан: показываем выбор автобусов вместо настроек.
+    val importing = pendingImport
+    if (importing != null) {
+        ImportBusesScreen(
+            candidates = importing,
+            onCancel = { pendingImport = null },
+            onApply = { buses ->
+                val summary = store.applyTransfer(buses)
+                pendingImport = null
+                notice = SettingsNotice(title = "Импорт завершён", message = summary.message)
+            },
+            modifier = modifier,
+        )
+        return
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -164,6 +222,21 @@ fun SettingsScreen(
                 onDeleteBus = { bus -> pendingDelete = bus },
             )
 
+            transferSection(
+                onShare = {
+                    val data = store.exportTransferData()
+                    if (data == null) {
+                        notice = SettingsNotice(
+                            title = "Передача данных",
+                            message = "Пока нечего передать: добавьте свой автобус или измените схему существующего.",
+                        )
+                    } else {
+                        shareTransferFile(context, data)?.let { notice = it }
+                    }
+                },
+                onImport = { importLauncher.launch(arrayOf("*/*")) },
+            )
+
             aboutSection(onOpenTelegram = {
                 try {
                     uriHandler.openUri(TELEGRAM_URL)
@@ -206,6 +279,71 @@ fun SettingsScreen(
                     Text(text = "Отмена", style = AppTypography.labelLarge, color = colors.primary)
                 }
             },
+        )
+    }
+
+    val currentNotice = notice
+    if (currentNotice != null) {
+        AlertDialog(
+            onDismissRequest = { notice = null },
+            containerColor = colors.surface,
+            titleContentColor = colors.onBackground,
+            textContentColor = colors.onSurfaceVariant,
+            title = {
+                Text(text = currentNotice.title, style = AppTypography.titleLarge)
+            },
+            text = {
+                Text(text = currentNotice.message, style = AppTypography.bodyMedium)
+            },
+            confirmButton = {
+                TextButton(onClick = { notice = null }) {
+                    Text(text = "Понятно", style = AppTypography.labelLarge, color = colors.primary)
+                }
+            },
+        )
+    }
+}
+
+/// Сообщение пользователю после экспорта или импорта.
+private data class SettingsNotice(
+    val title: String,
+    val message: String,
+)
+
+/// Сохраняет JSON во временный файл и открывает системное меню «Поделиться».
+/// Возвращает сообщение об ошибке или null, если меню открылось.
+private fun shareTransferFile(context: Context, json: String): SettingsNotice? {
+    return try {
+        val directory = File(context.cacheDir, "transfer").apply { mkdirs() }
+        // Старые выгрузки не копим: в папке всегда только свежий файл.
+        directory.listFiles()?.forEach { it.delete() }
+        val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val file = File(directory, "BusSeats-автобусы-$stamp.json")
+        file.writeText(json, Charsets.UTF_8)
+
+        val uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "application/json"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, "Автобусы BusSeats")
+            putExtra(Intent.EXTRA_TEXT, "Файл с автобусами BusSeats")
+            clipData = ClipData.newUri(context.contentResolver, "Автобусы BusSeats", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(send, "Отправить файл автобусов").apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(chooser)
+        null
+    } catch (_: ActivityNotFoundException) {
+        SettingsNotice(
+            title = "Передача данных",
+            message = "На телефоне не нашлось приложения, которому можно отправить файл.",
+        )
+    } catch (_: Exception) {
+        SettingsNotice(
+            title = "Передача данных",
+            message = "Не удалось подготовить файл для отправки.",
         )
     }
 }
@@ -715,6 +853,107 @@ private fun MyBusCard(
                 modifier = Modifier.size(22.dp),
             )
         }
+    }
+}
+
+// MARK: - Раздел «Передача данных»
+
+@Composable
+private fun ColumnScope.transferSection(
+    onShare: () -> Unit,
+    onImport: () -> Unit,
+) {
+    val colors = LocalAppColors.current
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(AppMetrics.itemSpacing),
+    ) {
+        SectionTitle("Передача данных")
+
+        SettingsCard {
+            TransferActionRow(
+                iconRes = R.drawable.ic_share,
+                title = "Поделиться файлом",
+                subtitle = "Отправить свои автобусы другу",
+                onClick = onShare,
+            )
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                color = colors.onSurfaceVariant.copy(alpha = 0.16f),
+            )
+            TransferActionRow(
+                iconRes = R.drawable.ic_import,
+                title = "Импортировать из файла",
+                subtitle = "Выбрать нужные автобусы и подтвердить замену",
+                onClick = onImport,
+            )
+        }
+
+        Text(
+            text = "Файл с вашими автобусами и изменёнными схемами можно передать через Telegram, WhatsApp или другим способом. Получатель откроет его в BusSeats и сам выберет, какие автобусы добавить.",
+            style = AppTypography.bodyMedium,
+            color = colors.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+    }
+}
+
+/// Строка действия в разделе «Передача данных»: иконка, название, подпись и стрелка.
+@Composable
+private fun TransferActionRow(
+    iconRes: Int,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    val colors = LocalAppColors.current
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClickLabel = title, onClick = onClick)
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(colors.primary.copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                tint = colors.primary,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = AppTypography.titleMedium,
+                color = colors.onBackground,
+            )
+            Text(
+                text = subtitle,
+                style = AppTypography.bodyMedium,
+                color = colors.onSurfaceVariant,
+            )
+        }
+
+        Icon(
+            painter = painterResource(R.drawable.ic_chevron_right),
+            contentDescription = null,
+            tint = colors.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 

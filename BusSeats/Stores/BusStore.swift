@@ -132,6 +132,114 @@ final class BusStore: ObservableObject {
         rebuild()
     }
 
+    // MARK: Передача данных (экспорт и импорт)
+
+    /// Свои данные для передачи: пользовательские автобусы, затем изменённые схемы встроенных.
+    func transferableBuses() -> [TransferBus] {
+        var result = customBuses.map {
+            TransferBus(marka: $0.marka, number: $0.number, seats: $0.seats)
+        }
+        for bus in builtInBuses {
+            guard let seats = seatOverrides[bus.id] else { continue }
+            result.append(TransferBus(marka: bus.marka, number: bus.number, seats: seats))
+        }
+        return result
+    }
+
+    /// Собирает JSON-файл для передачи; nil — если передавать нечего.
+    func exportTransferData() -> Data? {
+        let items = transferableBuses()
+        guard !items.isEmpty else { return nil }
+
+        let payload: [[String: Any]] = items.map { bus in
+            [
+                "marka": bus.marka,
+                "number": bus.number,
+                "seats": bus.seats
+            ]
+        }
+        let root: [String: Any] = [
+            "format": "busseats-transfer",
+            "version": 1,
+            "buses": payload
+        ]
+        return try? JSONSerialization.data(
+            withJSONObject: root,
+            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        )
+    }
+
+    /// Читает файл, сопоставляет автобусы со справочником и возвращает список для выбора.
+    func analyzeTransfer(_ data: Data) throws -> [TransferCandidate] {
+        let buses = try Self.parseTransferBuses(data)
+        var candidates: [TransferCandidate] = []
+        var seenKeys = Set<String>()
+
+        for bus in buses {
+            // Повтор одного и того же автобуса внутри файла показываем один раз.
+            let key = bus.marka + "\u{0}" + bus.number
+            guard seenKeys.insert(key).inserted else { continue }
+
+            let existing = findExistingBuses(marka: bus.marka, number: bus.number).first
+            let identical = existing.map { Self.sanitizeSeats($0.seats) == bus.seats } ?? false
+            candidates.append(
+                TransferCandidate(
+                    id: candidates.count,
+                    bus: bus,
+                    existing: existing,
+                    isIdentical: identical
+                )
+            )
+        }
+        guard !candidates.isEmpty else { throw TransferError.empty }
+        return candidates
+    }
+
+    /// Применяет выбранные автобусы: новые добавляет, совпавшие с уже имеющимися — заменяет схему.
+    @discardableResult
+    func applyTransfer(_ busesToApply: [TransferBus]) -> TransferSummary {
+        var added = 0
+        var replaced = 0
+        var unchanged = 0
+
+        for item in busesToApply {
+            let cleanMarka = Self.normalize(item.marka)
+            let cleanNumber = Self.normalize(item.number)
+            guard !(cleanMarka.isEmpty && cleanNumber.isEmpty) else { continue }
+            let cleanSeats = Self.sanitizeSeats(item.seats)
+
+            if let existing = findExistingBuses(marka: cleanMarka, number: cleanNumber).first {
+                if Self.sanitizeSeats(existing.seats) == cleanSeats {
+                    unchanged += 1
+                    continue
+                }
+                if let builtIn = builtInBuses.first(where: { $0.id == existing.id }) {
+                    seatOverrides[builtIn.id] = cleanSeats
+                } else if let index = customBuses.firstIndex(where: { $0.id == existing.id }) {
+                    let old = customBuses[index]
+                    customBuses[index] = Bus(id: old.id, marka: old.marka, number: old.number, seats: cleanSeats)
+                }
+                replaced += 1
+            } else {
+                customBuses.append(
+                    Bus(
+                        id: generateCustomId(),
+                        marka: cleanMarka,
+                        number: cleanNumber,
+                        seats: cleanSeats
+                    )
+                )
+                added += 1
+            }
+        }
+
+        if added > 0 || replaced > 0 {
+            persistUserData()
+            rebuild()
+        }
+        return TransferSummary(added: added, replaced: replaced, unchanged: unchanged)
+    }
+
     // MARK: Внутреннее
 
     /// Собирает итоговый список: встроенные автобусы с изменёнными схемами, затем пользовательские.
@@ -195,6 +303,63 @@ final class BusStore: ObservableObject {
         )
     }
 
+    /// Разбирает файл передачи: поддерживает объект с полем buses и просто массив автобусов.
+    private static func parseTransferBuses(_ data: Data) throws -> [TransferBus] {
+        guard data.count <= 2_000_000 else { throw TransferError.tooLarge }
+
+        var payload = data
+        if payload.prefix(3) == Data([0xEF, 0xBB, 0xBF]) {
+            payload = Data(payload.dropFirst(3))
+        }
+        guard let root = try? JSONSerialization.jsonObject(with: payload, options: []) else {
+            throw TransferError.unreadable
+        }
+
+        let rawBuses: [Any]
+        if let object = root as? [String: Any] {
+            guard let list = object["buses"] as? [Any] else { throw TransferError.unreadable }
+            rawBuses = list
+        } else if let list = root as? [Any] {
+            rawBuses = list
+        } else {
+            throw TransferError.unreadable
+        }
+
+        guard rawBuses.count <= 1000 else { throw TransferError.tooLarge }
+        var buses: [TransferBus] = []
+        for raw in rawBuses {
+            guard let dict = raw as? [String: Any] else { continue }
+            let marka = normalize(textValue(dict["marka"]))
+            let number = normalize(textValue(dict["number"]))
+            guard !(marka.isEmpty && number.isEmpty) else { continue }
+            let seats = sanitizeSeats(parseTransferSeats(dict["seats"]))
+            buses.append(TransferBus(marka: marka, number: number, seats: seats))
+        }
+        guard !buses.isEmpty else { throw TransferError.empty }
+        return buses
+    }
+
+    /// Строковое значение поля: строки и числа принимаются, остальное — пустая строка.
+    private static func textValue(_ value: Any?) -> String {
+        if let string = value as? String { return string }
+        if let number = value as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return "" }
+            return number.stringValue
+        }
+        return ""
+    }
+
+    /// Двумерный массив мест из JSON: строки и числа превращаются в строки, лишнее отбрасывается.
+    private static func parseTransferSeats(_ value: Any?) -> [[String]] {
+        guard let rows = value as? [Any] else { return [] }
+        return rows.prefix(100).compactMap { rowValue -> [String]? in
+            guard let row = rowValue as? [Any] else { return nil }
+            return row.prefix(50).map { cell in
+                textValue(cell)
+            }
+        }
+    }
+
     /// Приводит строку к верхнему регистру и убирает пробелы по краям.
     private static func normalize(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
@@ -214,5 +379,72 @@ final class BusStore: ObservableObject {
     private struct UserData: Codable {
         var custom: [Bus]
         var overrides: [String: [[String]]]
+    }
+}
+
+// MARK: - Передача данных между устройствами
+
+/// Автобус из файла передачи. В отличие от `Bus`, у него нет id:
+/// получатель сам решает, добавить автобус или заменить схему уже имеющегося.
+struct TransferBus: Hashable {
+    let marka: String
+    let number: String
+    let seats: [[String]]
+
+    /// Заголовок: «марка, номер» или только заполненная часть.
+    var title: String {
+        [marka, number].filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
+    /// Количество реальных мест без учёта пустых клеток-разделителей.
+    var seatCount: Int {
+        seats.reduce(0) { total, row in
+            total + row.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
+        }
+    }
+}
+
+/// Автобус из файла и его судьба в справочнике получателя.
+struct TransferCandidate: Identifiable {
+    let id: Int
+    let bus: TransferBus
+    /// Автобус, который уже есть в справочнике (с той же маркой и номером); nil — новый.
+    let existing: Bus?
+    /// true, если схема уже имеющегося автобуса совпадает с пришедшей.
+    let isIdentical: Bool
+
+    var isNew: Bool { existing == nil }
+    var isConflict: Bool { existing != nil && !isIdentical }
+}
+
+/// Итог применения выбранных автобусов из файла.
+struct TransferSummary {
+    let added: Int
+    let replaced: Int
+    let unchanged: Int
+
+    /// Текст для сообщения пользователю после импорта.
+    var message: String {
+        var lines: [String] = []
+        if added > 0 { lines.append("Добавлено: \(added)") }
+        if replaced > 0 { lines.append("Заменено схем: \(replaced)") }
+        if unchanged > 0 { lines.append("Без изменений: \(unchanged)") }
+        if lines.isEmpty { return "Ничего не изменилось." }
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// Ошибка чтения файла с автобусами.
+enum TransferError: LocalizedError {
+    case unreadable
+    case empty
+    case tooLarge
+
+    var errorDescription: String? {
+        switch self {
+        case .unreadable: return "Это не файл BusSeats или он повреждён."
+        case .empty: return "В файле не найдено ни одного автобуса."
+        case .tooLarge: return "Файл слишком большой для импорта."
+        }
     }
 }

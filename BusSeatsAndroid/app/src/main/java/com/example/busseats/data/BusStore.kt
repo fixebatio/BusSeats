@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import com.example.busseats.model.Bus
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.File
 import java.io.IOException
 import java.util.Locale
@@ -135,6 +136,176 @@ class BusStore(private val context: Context) {
         customBuses = customBuses.filterNot { it.id == id }
         persistUserData()
         rebuild()
+    }
+
+    // MARK: Передача данных (экспорт и импорт)
+
+    /// Свои данные для передачи: пользовательские автобусы, затем изменённые схемы встроенных.
+    fun transferableBuses(): List<TransferBus> {
+        val result = ArrayList<TransferBus>()
+        customBuses.forEach { bus ->
+            result.add(TransferBus(marka = bus.marka, number = bus.number, seats = bus.seats))
+        }
+        builtInBuses.forEach { bus ->
+            val seats = seatOverrides[bus.id] ?: return@forEach
+            result.add(TransferBus(marka = bus.marka, number = bus.number, seats = seats))
+        }
+        return result
+    }
+
+    /// Собирает JSON-файл для передачи; null — если передавать нечего.
+    fun exportTransferData(): String? {
+        val items = transferableBuses()
+        if (items.isEmpty()) return null
+
+        return try {
+            val payload = JSONArray()
+            items.forEach { bus ->
+                payload.put(
+                    JSONObject()
+                        .put("marka", bus.marka)
+                        .put("number", bus.number)
+                        .put("seats", seatsToJson(bus.seats))
+                )
+            }
+            JSONObject()
+                .put("format", TRANSFER_FORMAT)
+                .put("version", TRANSFER_VERSION)
+                .put("buses", payload)
+                .toString(2)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /// Читает файл, сопоставляет автобусы со справочником и возвращает список для выбора.
+    @Throws(TransferFormatException::class)
+    fun analyzeTransfer(text: String): List<TransferCandidate> {
+        val buses = parseTransferBuses(text)
+        val result = ArrayList<TransferCandidate>(buses.size)
+        val seen = HashSet<String>()
+
+        for (bus in buses) {
+            // Повтор одного и того же автобуса внутри файла показываем один раз.
+            val key = bus.marka + "\u0000" + bus.number
+            if (!seen.add(key)) continue
+
+            val existing = findExistingBuses(bus.marka, bus.number).firstOrNull()
+            val identical = existing != null && sanitizeSeats(existing.seats) == bus.seats
+            result.add(
+                TransferCandidate(
+                    id = result.size,
+                    bus = bus,
+                    existing = existing,
+                    identical = identical,
+                )
+            )
+        }
+        return result
+    }
+
+    /// Применяет выбранные автобусы: новые добавляет, совпавшие с уже имеющимися — заменяет схему.
+    fun applyTransfer(busesToApply: List<TransferBus>): TransferSummary {
+        var added = 0
+        var replaced = 0
+        var unchanged = 0
+
+        for (item in busesToApply) {
+            val cleanMarka = normalize(item.marka)
+            val cleanNumber = normalize(item.number)
+            if (cleanMarka.isEmpty() && cleanNumber.isEmpty()) continue
+            val cleanSeats = sanitizeSeats(item.seats)
+
+            val existing = findExistingBuses(cleanMarka, cleanNumber).firstOrNull()
+            if (existing != null) {
+                if (sanitizeSeats(existing.seats) == cleanSeats) {
+                    unchanged++
+                    continue
+                }
+                if (builtInBuses.any { it.id == existing.id }) {
+                    seatOverrides = seatOverrides + (existing.id to cleanSeats)
+                } else if (customBuses.any { it.id == existing.id }) {
+                    customBuses = customBuses.map { bus ->
+                        if (bus.id == existing.id) bus.copy(seats = cleanSeats) else bus
+                    }
+                }
+                replaced++
+            } else {
+                customBuses = customBuses + Bus(
+                    id = generateCustomId(),
+                    marka = cleanMarka,
+                    number = cleanNumber,
+                    seats = cleanSeats,
+                )
+                added++
+            }
+        }
+
+        if (added > 0 || replaced > 0) {
+            persistUserData()
+            rebuild()
+        }
+        return TransferSummary(added = added, replaced = replaced, unchanged = unchanged)
+    }
+
+    /// Разбирает файл передачи: поддерживает объект с полем buses и просто массив автобусов.
+    @Throws(TransferFormatException::class)
+    private fun parseTransferBuses(text: String): List<TransferBus> {
+        val trimmed = text.removePrefix("\uFEFF").trim()
+        if (trimmed.isEmpty()) throw TransferFormatException("В файле нет данных.")
+        if (trimmed.length > MAX_TRANSFER_CHARS) {
+            throw TransferFormatException("Файл слишком большой для импорта.")
+        }
+
+        val root: Any? = try {
+            JSONTokener(trimmed).nextValue()
+        } catch (e: Exception) {
+            throw TransferFormatException("Это не файл BusSeats или он повреждён.")
+        }
+        val array = when (root) {
+            is JSONObject -> root.optJSONArray(KEY_BUSES)
+            is JSONArray -> root
+            else -> null
+        } ?: throw TransferFormatException("Это не файл BusSeats или он повреждён.")
+
+        if (array.length() > MAX_TRANSFER_BUSES) {
+            throw TransferFormatException("Файл слишком большой для импорта.")
+        }
+
+        val result = ArrayList<TransferBus>(array.length())
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val marka = normalize(item.opt("marka").transferText())
+            val number = normalize(item.opt("number").transferText())
+            if (marka.isEmpty() && number.isEmpty()) continue
+            val seats = sanitizeSeats(parseTransferSeats(item.optJSONArray("seats")))
+            result.add(TransferBus(marka = marka, number = number, seats = seats))
+        }
+        if (result.isEmpty()) throw TransferFormatException("В файле не найдено ни одного автобуса.")
+        return result
+    }
+
+    /// Строковое значение поля из JSON: строки и числа принимаются, остальное — пустая строка.
+    private fun Any?.transferText(): String = when (this) {
+        null, JSONObject.NULL -> ""
+        is String -> this
+        is Number -> toString()
+        else -> ""
+    }
+
+    /// Двумерный массив мест из JSON: лишние строки и клетки отбрасываются.
+    private fun parseTransferSeats(array: JSONArray?): List<List<String>> {
+        if (array == null) return emptyList()
+        val rows = ArrayList<List<String>>(minOf(array.length(), MAX_TRANSFER_ROWS))
+        for (rowIndex in 0 until minOf(array.length(), MAX_TRANSFER_ROWS)) {
+            val rowArray = array.optJSONArray(rowIndex) ?: continue
+            val row = ArrayList<String>(minOf(rowArray.length(), MAX_TRANSFER_COLUMNS))
+            for (cellIndex in 0 until minOf(rowArray.length(), MAX_TRANSFER_COLUMNS)) {
+                row.add(rowArray.opt(cellIndex).transferText())
+            }
+            rows.add(row)
+        }
+        return rows
     }
 
     private inline fun search(query: String, field: (Bus) -> String): List<Bus> {
@@ -268,7 +439,14 @@ class BusStore(private val context: Context) {
         const val USER_FILE_NAME = "busseats_user.json"
         const val KEY_CUSTOM = "custom"
         const val KEY_OVERRIDES = "overrides"
+        const val KEY_BUSES = "buses"
         const val EMPTY_SEAT = " "
+        const val TRANSFER_FORMAT = "busseats-transfer"
+        const val TRANSFER_VERSION = 1
+        const val MAX_TRANSFER_CHARS = 2_000_000
+        const val MAX_TRANSFER_BUSES = 1000
+        const val MAX_TRANSFER_ROWS = 100
+        const val MAX_TRANSFER_COLUMNS = 50
 
         /// Приводит строку к верхнему регистру и убирает пробелы по краям.
         fun normalize(value: String): String = value.trim().uppercase(Locale.ROOT)

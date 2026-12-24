@@ -356,6 +356,7 @@ fun PrimaryButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val colors = LocalAppColors.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -367,6 +368,7 @@ fun PrimaryButton(
             .pressable(
                 interactionSource = interactionSource,
                 onClick = onClick,
+                enabled = enabled,
                 onClickLabel = text,
             )
             .clip(shape)
